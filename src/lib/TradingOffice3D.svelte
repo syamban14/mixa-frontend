@@ -31,13 +31,18 @@
   let loadError = $state('');
 
   let selectedAgentId = $state('mixa_strategist');
-  let showRightPanel = $state(true);
+  let showRightPanel = $state(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
   let showLabels = $state(true);
   let isWarRoomActive = $state(false);
   let activeCameraKey = $state('overview');
   let activeDrawer = $state(null);
 
-  let labelCoords = $state({});
+  let webglUnsupported = $state(false);
+  let fpsDisplay = $state(60);
+  let drawCallsDisplay = $state(0);
+  let spotlightAgentIndex = $state(0);
+
+  let labelEls = {};
   let initialBalance = $state(0);
   let isAdmin = $state(false);
 
@@ -49,6 +54,8 @@
   let decisionFeedback = $state('');
 
   let activeCoin = $derived(coins[activeCoinIndex] || coins[0] || null);
+  let recentDecisions = $derived(officeBriefing?.recent_decisions || []);
+  let spotlightAgentId = $derived(AGENTS[spotlightAgentIndex % AGENTS.length]?.id || 'mixa_strategist');
   let totalAsset = $derived.by(() => {
     if (officeBriefing?.total_asset_idr) return officeBriefing.total_asset_idr;
     if (!coins || coins.length === 0) return 0;
@@ -334,6 +341,20 @@
     }
   }
 
+  function hasWebGLSupport() {
+    try {
+      const testCanvas = document.createElement('canvas');
+      return !!(window.WebGLRenderingContext && (testCanvas.getContext('webgl2') || testCanvas.getContext('webgl')));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function truncateBubble(text, maxLen = 68) {
+    if (!text) return '';
+    return text.length > maxLen ? text.slice(0, maxLen - 1).trimEnd() + '…' : text;
+  }
+
   onMount(() => {
     try {
       const u = JSON.parse(localStorage.getItem('mixa_user'));
@@ -352,7 +373,18 @@
     };
     window.addEventListener('keydown', onKeyDown);
 
-    if (!canvasContainer) return () => window.removeEventListener('keydown', onKeyDown);
+    const bubbleTimer = setInterval(() => {
+      spotlightAgentIndex = (spotlightAgentIndex + 1) % AGENTS.length;
+    }, 8000);
+
+    if (!canvasContainer || !hasWebGLSupport()) {
+      webglUnsupported = true;
+      isSceneReady = true;
+      return () => {
+        clearInterval(bubbleTimer);
+        window.removeEventListener('keydown', onKeyDown);
+      };
+    }
 
     // === THREE.JS SCENE INIT ===
     const scene = new THREE.Scene();
@@ -366,12 +398,28 @@
     camera.position.set(...CAMERA_PRESETS.overview.pos);
     cameraRef = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch (e) {
+      webglUnsupported = true;
+      isSceneReady = true;
+      return () => {
+        clearInterval(bubbleTimer);
+        window.removeEventListener('keydown', onKeyDown);
+      };
+    }
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
     canvasContainer.appendChild(renderer.domElement);
+
+    const onContextLost = e => {
+      e.preventDefault();
+      webglUnsupported = true;
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(...CAMERA_PRESETS.overview.target);
@@ -450,6 +498,7 @@
     let loadedAssets = 0;
     const agentInstances = {};
     const clickableMeshes = [wallOverlay];
+    const holoSpinnerMeshes = [];
 
     const markLoaded = () => {
       loadedAssets += 1;
@@ -475,6 +524,9 @@
               if (obj.name.includes('MarketWall') || obj.name.includes('MarketDisplays')) {
                 obj.userData.clickAction = 'open_market_wall';
                 clickableMeshes.push(obj);
+              }
+              if (obj.name.includes('PitHoloCore_holo')) {
+                holoSpinnerMeshes.push(obj);
               }
             }
           });
@@ -530,13 +582,27 @@
       );
     }
 
-    // Raycaster pointer click (distinguish click vs orbit drag)
+    // Raycaster pointer click & throttled hover cursor
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downPos = { x: 0, y: 0 };
+    let lastHoverCheck = 0;
 
     const onPointerDown = e => {
       downPos = { x: e.clientX, y: e.clientY };
+    };
+
+    const onPointerMove = e => {
+      const now = performance.now();
+      if (now - lastHoverCheck < 80) return;
+      lastHoverCheck = now;
+      if (!isSceneReady || activeDrawer) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes, true);
+      renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
     };
 
     const onPointerUp = e => {
@@ -564,6 +630,7 @@
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const onResize = () => {
@@ -576,16 +643,43 @@
     };
     window.addEventListener('resize', onResize);
 
-    // Animation Loop
+    // Animation Loop (with auto-pause when hidden or 2D drawer open, plus direct DOM label positioning)
     const clock = new THREE.Clock();
     let animId = 0;
     let tickerAccum = 0;
+    let fpsFrames = 0;
+    let fpsLastTs = performance.now();
     const tmpVec = new THREE.Vector3();
+    const projVec = new THREE.Vector3();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) clock.getDelta();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
+      if (document.hidden || activeDrawer) {
+        clock.getDelta();
+        return;
+      }
+
       const dt = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.elapsedTime;
+
+      fpsFrames += 1;
+      const nowTs = performance.now();
+      if (nowTs - fpsLastTs >= 1000) {
+        fpsDisplay = Math.round((fpsFrames * 1000) / (nowTs - fpsLastTs));
+        drawCallsDisplay = renderer.info?.render?.calls || 0;
+        fpsFrames = 0;
+        fpsLastTs = nowTs;
+      }
+
+      // Subtle Pit Holo Core pulse
+      for (const hm of holoSpinnerMeshes) {
+        hm.position.y = Math.sin(elapsed * 1.8) * 0.035;
+      }
 
       // Update live ticker at ~20fps for crisp scroll & low CPU
       tickerAccum += dt;
@@ -606,7 +700,6 @@
       controls.update();
 
       // Procedural Agent Movement & Limb Animations
-      const nextLabels = {};
       const rw = renderer.domElement.clientWidth;
       const rh = renderer.domElement.clientHeight;
 
@@ -645,7 +738,6 @@
           if (parts.armR) parts.armR.rotation.x = Math.sin(walkPhase) * 0.35;
         } else {
           root.position.copy(targetVec);
-          // Smoothly face target orientation
           let diff = targetRot - root.rotation.y;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
@@ -689,21 +781,30 @@
           }
         }
 
-        // Project 2D screen label above head
-        if (showLabels) {
-          const headY = !isWarRoomActive && spec.defaultPose === 'seated_typing' ? 1.55 : 1.95;
-          const proj = new THREE.Vector3(root.position.x, root.position.y + headY, root.position.z);
-          proj.project(camera);
-          const visible = proj.z < 1 && proj.x >= -0.95 && proj.x <= 0.95 && proj.y >= -0.92 && proj.y <= 0.92;
-          nextLabels[spec.id] = {
-            x: (proj.x * 0.5 + 0.5) * rw,
-            y: (-proj.y * 0.5 + 0.5) * rh,
-            visible,
-          };
+        // Direct DOM transform update for 2D labels (avoids 60Hz Svelte reactivity diffing)
+        const el = labelEls[spec.id];
+        if (el) {
+          if (!showLabels) {
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+          } else {
+            const headY = !isWarRoomActive && spec.defaultPose === 'seated_typing' ? 1.55 : 1.95;
+            projVec.set(root.position.x, root.position.y + headY, root.position.z);
+            projVec.project(camera);
+            const visible = projVec.z < 1 && projVec.x >= -0.95 && projVec.x <= 0.95 && projVec.y >= -0.92 && projVec.y <= 0.92;
+            if (visible) {
+              const px = (projVec.x * 0.5 + 0.5) * rw;
+              const py = (-projVec.y * 0.5 + 0.5) * rh;
+              el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -100%)`;
+              el.style.opacity = '1';
+              el.style.pointerEvents = 'auto';
+            } else {
+              el.style.opacity = '0';
+              el.style.pointerEvents = 'none';
+            }
+          }
         }
       }
-
-      if (showLabels) labelCoords = nextLabels;
 
       renderer.render(scene, camera);
     };
@@ -711,14 +812,34 @@
 
     return () => {
       cancelAnimationFrame(animId);
+      clearInterval(bubbleTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       controls.dispose();
       dracoLoader.dispose();
       marketWallTex?.dispose();
       tickerTex?.dispose();
+
+      // Recursive GPU memory cleanup (geometries, materials, textures)
+      scene.traverse(obj => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const matsArr = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of matsArr) {
+            if (!m) continue;
+            for (const val of Object.values(m)) {
+              if (val && typeof val.dispose === 'function') val.dispose();
+            }
+            m.dispose();
+          }
+        }
+      });
+
       renderer.dispose();
       if (renderer.domElement.parentNode) {
         renderer.domElement.parentNode.removeChild(renderer.domElement);
@@ -731,8 +852,24 @@
   <!-- LAYER 0: FULLSCREEN THREE.JS VIEWPORT -->
   <div bind:this={canvasContainer} class="absolute inset-0 w-full h-full"></div>
 
-  <!-- LOADING OVERLAY -->
-  {#if !isSceneReady}
+  <!-- WEBGL FALLBACK OVERLAY -->
+  {#if webglUnsupported}
+    <div class="absolute inset-0 z-50 bg-[#091122]/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center">
+      <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center mb-4">
+        <span class="material-symbols-outlined text-amber-300 text-4xl">desktop_access_disabled</span>
+      </div>
+      <h2 class="text-xl font-black text-white mb-2">WebGL Tidak Tersedia di Perangkat Ini</h2>
+      <p class="text-sm text-on-surface-variant max-w-md mb-6">
+        Browser atau GPU saat ini tidak mendukung akselerasi 3D. Anda tetap dapat menggunakan seluruh fitur trading secara penuh di mode <strong>2D Classic Terminal</strong>.
+      </p>
+      <button
+        onclick={onSwitchTo2D}
+        class="bg-primary text-on-primary px-6 py-3 rounded-xl font-bold text-sm hover:bg-primary/90 cursor-pointer"
+      >
+        Buka 2D Classic Terminal
+      </button>
+    </div>
+  {:else if !isSceneReady}
     <div class="absolute inset-0 z-50 bg-[#091122]/95 backdrop-blur-xl flex flex-col items-center justify-center p-6">
       <div class="w-16 h-16 rounded-2xl bg-primary/15 border border-primary/40 flex items-center justify-center mb-5 animate-pulse">
         <span class="material-symbols-outlined text-primary text-4xl">domain</span>
@@ -748,21 +885,36 @@
     </div>
   {/if}
 
-  <!-- FLOATING 2D AGENT BADGES OVER 3D HEADS -->
-  {#if showLabels && isSceneReady && !activeDrawer}
+  <!-- FLOATING 2D AGENT BADGES & LIVE SPEECH BUBBLES OVER 3D HEADS -->
+  {#if isSceneReady && !activeDrawer && !webglUnsupported}
     <div class="pointer-events-none fixed inset-0 z-10 overflow-hidden">
       {#each AGENTS as spec}
-        {@const pos = labelCoords[spec.id]}
         {@const live = officeBriefing?.agents?.find(a => a.id === spec.id)}
-        {#if pos?.visible}
+        {@const showBubble =
+          showLabels &&
+          live?.headline &&
+          (selectedAgentId === spec.id ||
+            spotlightAgentId === spec.id ||
+            live?.state === 'alert' ||
+            live?.state === 'executing')}
+        <div
+          bind:this={labelEls[spec.id]}
+          class="absolute top-0 left-0 flex flex-col items-center gap-1 transition-opacity duration-150"
+          style="opacity: 0; pointer-events: none;"
+        >
+          {#if showBubble}
+            <div class="max-w-[210px] px-2.5 py-1.5 rounded-xl bg-[#0b1326]/92 border border-white/15 text-[10px] leading-snug text-on-surface shadow-xl backdrop-blur-md">
+              <span class="font-mono font-bold text-primary mr-1">{live.coin_symbol && live.coin_symbol !== '-' ? `[${live.coin_symbol}]` : ''}</span>
+              {truncateBubble(live.headline, 72)}
+            </div>
+          {/if}
           <button
-            class="pointer-events-auto absolute -translate-x-1/2 -translate-y-full px-2.5 py-1 rounded-lg border backdrop-blur-md transition-transform hover:scale-105 flex items-center gap-1.5 text-[11px] font-bold shadow-lg cursor-pointer
+            class="px-2.5 py-1 rounded-lg border backdrop-blur-md transition-transform hover:scale-105 flex items-center gap-1.5 text-[11px] font-bold shadow-lg cursor-pointer
               {selectedAgentId === spec.id
                 ? 'bg-primary/25 border-primary text-white'
                 : live?.state === 'alert'
                 ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
                 : 'bg-[#0b1326]/80 border-white/15 text-on-surface'}"
-            style="left: {pos.x}px; top: {pos.y}px;"
             onclick={() => focusAgent(spec.id)}
           >
             <span
@@ -771,34 +923,34 @@
             ></span>
             <span>{spec.name}</span>
           </button>
-        {/if}
+        </div>
       {/each}
     </div>
   {/if}
 
   <!-- LAYER 1A: TOP COMMAND BAR -->
-  <header class="fixed top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
-    <div class="pointer-events-auto glass rounded-xl px-4 py-2.5 flex items-center gap-4 border border-white/10">
-      <div class="flex items-center gap-2.5">
-        <div class="w-8 h-8 rounded-lg bg-primary/20 border border-primary/40 flex items-center justify-center">
-          <span class="material-symbols-outlined text-primary text-[18px]">candlestick_chart</span>
+  <header class="fixed top-2.5 left-2.5 right-2.5 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+    <div class="pointer-events-auto glass rounded-xl px-3 sm:px-4 py-2 flex items-center gap-3 sm:gap-4 border border-white/10 max-w-full">
+      <div class="flex items-center gap-2">
+        <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-primary/20 border border-primary/40 flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-primary text-[17px]">candlestick_chart</span>
         </div>
         <div>
-          <div class="text-sm font-black tracking-tight text-white leading-none">MIXA 3D OFFICE</div>
-          <div class="text-[10px] font-mono text-on-surface-variant mt-0.5">Quant Trading Floor</div>
+          <div class="text-xs sm:text-sm font-black tracking-tight text-white leading-none">MIXA 3D OFFICE</div>
+          <div class="text-[10px] font-mono text-on-surface-variant mt-0.5 hidden sm:block">Quant Trading Floor</div>
         </div>
       </div>
 
-      <div class="h-7 w-px bg-white/10 hidden sm:block"></div>
+      <div class="h-6 w-px bg-white/10"></div>
 
-      <div class="hidden sm:flex items-center gap-4 text-xs">
+      <div class="flex items-center gap-3 text-xs">
         <div>
-          <span class="text-on-surface-variant block text-[10px] uppercase">Total Aset</span>
-          <span class="font-mono font-bold text-white">Rp {Math.round(totalAsset).toLocaleString('id-ID')}</span>
+          <span class="text-on-surface-variant block text-[9px] sm:text-[10px] uppercase">Aset</span>
+          <span class="font-mono font-bold text-white text-[11px] sm:text-xs">Rp {Math.round(totalAsset).toLocaleString('id-ID')}</span>
         </div>
         <div>
-          <span class="text-on-surface-variant block text-[10px] uppercase">Global P&L</span>
-          <span class="font-mono font-bold {globalPnlPct >= 0 ? 'text-primary' : 'text-secondary'}">
+          <span class="text-on-surface-variant block text-[9px] sm:text-[10px] uppercase">PnL</span>
+          <span class="font-mono font-bold text-[11px] sm:text-xs {globalPnlPct >= 0 ? 'text-primary' : 'text-secondary'}">
             {globalPnlPct >= 0 ? '+' : ''}{globalPnlPct.toFixed(2)}%
           </span>
         </div>
@@ -806,7 +958,7 @@
 
       <!-- Coin quick switcher -->
       {#if coins.length > 0}
-        <div class="hidden md:flex items-center gap-1 ml-2">
+        <div class="hidden md:flex items-center gap-1 ml-1">
           {#each coins.slice(0, 4) as c, idx}
             <button
               onclick={() => (activeCoinIndex = idx)}
@@ -820,8 +972,8 @@
       {/if}
     </div>
 
-    <div class="pointer-events-auto flex items-center gap-2 flex-wrap">
-      <div class="glass px-3 py-2 rounded-xl border text-[11px] font-mono font-bold flex items-center gap-2 {moodMeta.badgeClass}">
+    <div class="pointer-events-auto flex items-center gap-1.5 sm:gap-2 flex-wrap">
+      <div class="hidden sm:flex glass px-3 py-2 rounded-xl border text-[11px] font-mono font-bold items-center gap-2 {moodMeta.badgeClass}">
         <span class="w-2 h-2 rounded-full animate-pulse" style="background-color: {moodMeta.hex};"></span>
         <span>{moodMeta.label}</span>
         {#if recommendations.length > 0}
@@ -831,37 +983,40 @@
 
       <button
         onclick={toggleWarRoom}
-        class="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer border
+        class="px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer border
           {isWarRoomActive
             ? 'bg-amber-500 text-black border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.4)]'
             : 'glass text-amber-300 border-amber-400/30 hover:bg-amber-500/20'}"
       >
         <span class="material-symbols-outlined text-[16px]">groups</span>
-        <span>{isWarRoomActive ? 'Bubarkan Rapat' : 'Rapat War Room'}</span>
+        <span class="hidden sm:inline">{isWarRoomActive ? 'Bubarkan Rapat' : 'Rapat War Room'}</span>
+        {#if recommendations.length > 0}
+          <span class="sm:hidden bg-amber-500 text-black px-1 rounded text-[10px] font-black">{recommendations.length}</span>
+        {/if}
       </button>
 
       <button
         onclick={() => (showLabels = !showLabels)}
         class="glass px-2.5 py-2 rounded-xl text-xs font-bold text-on-surface-variant hover:text-white border border-white/10 cursor-pointer"
-        title="Tampilkan/Sembunyikan Label Karyawan"
+        title="Tampilkan/Sembunyikan Label & Bubble Karyawan"
       >
         <span class="material-symbols-outlined text-[16px]">{showLabels ? 'label' : 'label_off'}</span>
       </button>
 
       <button
         onclick={() => (showRightPanel = !showRightPanel)}
-        class="glass px-3 py-2 rounded-xl text-xs font-bold text-primary border border-primary/30 hover:bg-primary/15 cursor-pointer flex items-center gap-1"
+        class="glass px-2.5 sm:px-3 py-2 rounded-xl text-xs font-bold text-primary border border-primary/30 hover:bg-primary/15 cursor-pointer flex items-center gap-1"
       >
         <span class="material-symbols-outlined text-[16px]">psychology</span>
-        <span>Panel Tim</span>
+        <span class="hidden sm:inline">Panel Tim</span>
       </button>
 
       <button
         onclick={onSwitchTo2D}
-        class="bg-surface-container-high hover:bg-white/15 text-white px-3.5 py-2 rounded-xl text-xs font-bold border border-white/15 flex items-center gap-1.5 cursor-pointer"
+        class="bg-surface-container-high hover:bg-white/15 text-white px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-bold border border-white/15 flex items-center gap-1.5 cursor-pointer"
       >
         <span class="material-symbols-outlined text-[16px]">dashboard</span>
-        <span>2D Classic</span>
+        <span class="hidden sm:inline">2D Classic</span>
       </button>
 
       <button
@@ -1017,14 +1172,37 @@
             </div>
           {/if}
         </div>
+
+        <!-- Recent War Room Decisions Log -->
+        {#if recentDecisions.length > 0}
+          <div class="pt-2 border-t border-white/10">
+            <h4 class="text-xs font-black uppercase tracking-wider text-on-surface-variant mb-2 flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px]">history</span>
+              Riwayat Keputusan Terbaru
+            </h4>
+            <div class="space-y-1.5">
+              {#each recentDecisions.slice(0, 4) as dec}
+                <div class="p-2 rounded-lg bg-white/5 border border-white/5 text-[11px]">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="font-mono font-bold {dec.status === 'approved' ? 'text-primary' : 'text-on-surface-variant'}">
+                      {dec.status === 'approved' ? 'DISETUJUI' : 'DIABAIKAN'} • {dec.symbol}
+                    </span>
+                    <span class="text-[10px] text-on-surface-variant">{dec.role}</span>
+                  </div>
+                  <p class="text-on-surface-variant mt-0.5 line-clamp-2">{dec.summary}</p>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </div>
     </aside>
   {/if}
 
   <!-- LAYER 1C: BOTTOM CAMERA & MODULE DOCK -->
-  <nav class="fixed bottom-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+  <nav class="fixed bottom-2.5 left-2.5 right-2.5 z-20 flex flex-col lg:flex-row lg:items-center justify-between gap-1.5 pointer-events-none">
     <!-- Camera Presets -->
-    <div class="pointer-events-auto glass rounded-xl p-1.5 flex items-center gap-1 border border-white/10 overflow-x-auto max-w-full">
+    <div class="pointer-events-auto glass rounded-xl p-1 flex items-center gap-1 border border-white/10 overflow-x-auto max-w-full">
       {#each Object.entries(CAMERA_PRESETS) as [key, cam]}
         <button
           onclick={() => focusCamera(key)}
@@ -1036,8 +1214,15 @@
       {/each}
     </div>
 
-    <!-- 2D Module Drawers -->
-    <div class="pointer-events-auto glass rounded-xl p-1.5 flex items-center gap-1 border border-white/10 overflow-x-auto max-w-full">
+    <!-- 2D Module Drawers + Desktop Perf Pill -->
+    <div class="pointer-events-auto flex items-center gap-1.5 max-w-full">
+      <div class="hidden xl:flex glass rounded-xl px-2.5 py-2 border border-white/10 items-center gap-2 text-[10px] font-mono text-on-surface-variant">
+        <span class="w-1.5 h-1.5 rounded-full {fpsDisplay >= 45 ? 'bg-primary' : 'bg-amber-400'}"></span>
+        <span>{fpsDisplay} FPS</span>
+        <span class="opacity-40">|</span>
+        <span>{drawCallsDisplay} DC</span>
+      </div>
+      <div class="glass rounded-xl p-1 flex items-center gap-1 border border-white/10 overflow-x-auto max-w-full">
       {#each [
         { id: 'dashboard', label: 'Chart 2D', icon: 'candlestick_chart' },
         { id: 'performance', label: 'Portofolio', icon: 'pie_chart' },
@@ -1059,17 +1244,18 @@
       {#if isAdmin}
         <button
           onclick={() => (activeDrawer = activeDrawer === 'superadmin' ? null : 'superadmin')}
-          class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+          class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer whitespace-nowrap"
         >
           SuperAdmin
         </button>
         <button
           onclick={() => (activeDrawer = activeDrawer === 'admin' ? null : 'admin')}
-          class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+          class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer whitespace-nowrap"
         >
           Users
         </button>
       {/if}
+      </div>
     </div>
   </nav>
 

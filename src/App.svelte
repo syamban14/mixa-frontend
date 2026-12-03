@@ -12,11 +12,12 @@
   import Login from './lib/Login.svelte';
   import AdminPanel from './lib/AdminPanel.svelte';
   import SuperAdmin from './lib/SuperAdmin.svelte';
-  import TradingOffice3D from './lib/TradingOffice3D.svelte';
 
   let isAuthenticated = $state(false);
   let viewMode = $state(localStorage.getItem('mixa_view_mode') || '3d');
   let officeBriefing = $state(null);
+  let Office3DComponent = $state(null);
+  let loading3DChunk = $state(false);
   let sseSource = null;
 
   let states = $state([]);
@@ -28,6 +29,22 @@
     viewMode = mode;
     localStorage.setItem('mixa_view_mode', mode);
   }
+
+  $effect(() => {
+    if (isAuthenticated && viewMode === '3d' && !Office3DComponent && !loading3DChunk) {
+      loading3DChunk = true;
+      import('./lib/TradingOffice3D.svelte')
+        .then(mod => {
+          Office3DComponent = mod.default;
+        })
+        .catch(err => {
+          console.error('Gagal memuat modul 3D:', err);
+        })
+        .finally(() => {
+          loading3DChunk = false;
+        });
+    }
+  });
   
   $effect(() => {
     if (activeStates.length > 0 && activeCoinIndex >= activeStates.length) {
@@ -136,14 +153,27 @@
 {#if !isAuthenticated}
   <Login onLogin={() => { isAuthenticated = true; fetchStatus(); fetchOfficeBriefing(); startOfficeStream(); }} />
 {:else if viewMode === '3d'}
-  <TradingOffice3D
-    coins={activeStates}
-    allCoins={states}
-    bind:activeCoinIndex
-    {officeBriefing}
-    onSwitchTo2D={() => setViewMode('2d')}
-    onRefreshBriefing={fetchOfficeBriefing}
-  />
+  {#if Office3DComponent}
+    <Office3DComponent
+      coins={activeStates}
+      allCoins={states}
+      bind:activeCoinIndex
+      {officeBriefing}
+      onSwitchTo2D={() => setViewMode('2d')}
+      onRefreshBriefing={fetchOfficeBriefing}
+    />
+  {:else}
+    <div class="w-screen h-screen bg-[#091122] flex flex-col items-center justify-center p-6 text-center">
+      <div class="w-12 h-12 border-4 border-primary/30 border-t-primary rounded-full animate-spin mb-4"></div>
+      <h2 class="text-lg font-bold text-on-surface">Menyiapkan Engine 3D Trading Office...</h2>
+      <button
+        onclick={() => setViewMode('2d')}
+        class="mt-4 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-on-surface-variant hover:text-white cursor-pointer"
+      >
+        Masuk ke 2D Classic
+      </button>
+    </div>
+  {/if}
 {:else}
   <div class="flex min-h-screen">
     <Sidebar bind:activePage />

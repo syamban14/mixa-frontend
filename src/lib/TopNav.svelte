@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
   
-  let { coins = [], activeCoinIndex = $bindable(0), activePage = $bindable() } = $props();
+  let { coins = [], activeCoinIndex = $bindable(0), activePage = $bindable(), onSwitchTo3D = null } = $props();
   
   let showDropdown = $state(false);
   let visibleCoins = $derived(coins.slice(0, 5));
@@ -109,6 +109,15 @@
   </div>
 
   <div class="flex items-center gap-4">
+    {#if onSwitchTo3D}
+      <button
+        onclick={onSwitchTo3D}
+        class="bg-primary/15 hover:bg-primary/25 text-primary border border-primary/40 px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-[0_0_12px_rgba(78,222,163,0.2)]"
+      >
+        <span class="material-symbols-outlined text-[16px]">view_in_ar</span>
+        <span>3D Office</span>
+      </button>
+    {/if}
     {#if coins.length > 0}
       <div class="flex items-center gap-2 bg-surface-container-high px-3 py-1.5 rounded-full border border-white/5">
         <span class="w-2 h-2 rounded-full bg-primary animate-pulse"></span>

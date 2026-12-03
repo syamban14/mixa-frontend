@@ -12,13 +12,22 @@
   import Login from './lib/Login.svelte';
   import AdminPanel from './lib/AdminPanel.svelte';
   import SuperAdmin from './lib/SuperAdmin.svelte';
+  import TradingOffice3D from './lib/TradingOffice3D.svelte';
 
   let isAuthenticated = $state(false);
+  let viewMode = $state(localStorage.getItem('mixa_view_mode') || '3d');
+  let officeBriefing = $state(null);
+  let sseSource = null;
 
   let states = $state([]);
   let activeStates = $derived(states.filter(c => c.is_active));
   let loading = $state(true);
   let activeCoinIndex = $state(0);
+
+  function setViewMode(mode) {
+    viewMode = mode;
+    localStorage.setItem('mixa_view_mode', mode);
+  }
   
   $effect(() => {
     if (activeStates.length > 0 && activeCoinIndex >= activeStates.length) {
@@ -39,6 +48,47 @@
     }
   }
 
+  async function fetchOfficeBriefing(overrideSnapshot = null) {
+    if (overrideSnapshot) {
+      officeBriefing = overrideSnapshot;
+      return;
+    }
+    try {
+      const res = await fetch('/api/office/briefing');
+      if (res.ok) {
+        officeBriefing = await res.json();
+      }
+    } catch (e) {
+      console.error('Gagal mengambil briefing 3D office', e);
+    }
+  }
+
+  function startOfficeStream() {
+    if (sseSource) {
+      sseSource.close();
+      sseSource = null;
+    }
+    const token = localStorage.getItem('mixa_token');
+    if (!token) return;
+    try {
+      sseSource = new EventSource(`/api/office/stream?token=${encodeURIComponent(token)}`);
+      sseSource.onmessage = event => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed && !parsed.error) {
+            officeBriefing = parsed;
+          }
+        } catch (err) {}
+      };
+      sseSource.onerror = () => {
+        if (sseSource) {
+          sseSource.close();
+          sseSource = null;
+        }
+      };
+    } catch (err) {}
+  }
+
   onMount(() => {
     // Global fetch interceptor to append Auth token
     const originalFetch = window.fetch;
@@ -47,7 +97,7 @@
       config = config || {};
       
       const token = localStorage.getItem('mixa_token');
-      if (token && resource.startsWith('/api/') && resource !== '/api/login') {
+      if (token && typeof resource === 'string' && resource.startsWith('/api/') && resource !== '/api/login') {
         config.headers = { ...config.headers, 'Authorization': `Bearer ${token}` };
       }
       
@@ -55,30 +105,51 @@
       if (response.status === 401) {
         isAuthenticated = false;
         localStorage.removeItem('mixa_token');
+        if (sseSource) {
+          sseSource.close();
+          sseSource = null;
+        }
       }
       return response;
     };
 
     if (localStorage.getItem('mixa_token')) {
       isAuthenticated = true;
+      fetchOfficeBriefing();
+      startOfficeStream();
     }
 
     fetchStatus();
     const interval = setInterval(() => {
-      if (isAuthenticated) fetchStatus();
+      if (isAuthenticated) {
+        fetchStatus();
+        if (!sseSource) fetchOfficeBriefing();
+      }
     }, 10000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (sseSource) sseSource.close();
+    };
   });
 </script>
 
 {#if !isAuthenticated}
-  <Login onLogin={() => { isAuthenticated = true; fetchStatus(); }} />
+  <Login onLogin={() => { isAuthenticated = true; fetchStatus(); fetchOfficeBriefing(); startOfficeStream(); }} />
+{:else if viewMode === '3d'}
+  <TradingOffice3D
+    coins={activeStates}
+    allCoins={states}
+    bind:activeCoinIndex
+    {officeBriefing}
+    onSwitchTo2D={() => setViewMode('2d')}
+    onRefreshBriefing={fetchOfficeBriefing}
+  />
 {:else}
   <div class="flex min-h-screen">
     <Sidebar bind:activePage />
 
     <main class="flex-1 ml-64 min-h-screen flex flex-col">
-      <TopNav coins={activeStates} bind:activeCoinIndex bind:activePage />
+      <TopNav coins={activeStates} bind:activeCoinIndex bind:activePage onSwitchTo3D={() => setViewMode('3d')} />
 
       <div class="mt-16 p-6 space-y-4 flex-1">
         {#if loading}

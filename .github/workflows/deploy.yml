@@ -126,8 +126,15 @@ jobs:
               exit 1
             fi
 
+            echo "Checking index.html..."
+            curl -fsSI http://127.0.0.1:8085/ | grep -qi "200"
+            echo "Checking 3D GLB model..."
             curl -fsSI http://127.0.0.1:8085/models/01_trading_floor_architecture.glb | grep -qi "200"
+            echo "Checking Draco WASM..."
             curl -fsSI http://127.0.0.1:8085/draco/draco_decoder.wasm | grep -qi "200"
-            curl -fsS http://127.0.0.1:8085/api/ | grep -qi "AutoTrade"
+            echo "Checking Nginx -> mixa-backend /api/office/briefing proxy..."
+            API_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8085/api/office/briefing)
+            echo "Proxy /api/office/briefing HTTP code: $API_CODE"
+            [ "$API_CODE" = "401" ] || [ "$API_CODE" = "403" ] || { echo "ERROR: Proxy API ke backend gagal (HTTP $API_CODE)"; exit 1; }
 
             echo "FE_HEALTH_OK"

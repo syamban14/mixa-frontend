@@ -14,13 +14,21 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
+      short_sha: ${{ steps.vars.outputs.short_sha }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
+
+      - name: Prepare image tags
+        id: vars
+        run: |
+          echo "short_sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Log in to the Container registry
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -28,38 +36,98 @@ jobs:
 
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@v4
+        uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
 
       - name: Build and push Frontend Image
-        uses: docker/build-push-action@v4
+        id: build
+        uses: docker/build-push-action@v5
         with:
           context: .
           file: ./Dockerfile.frontend
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ steps.vars.outputs.short_sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
           labels: ${{ steps.meta.outputs.labels }}
 
   deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Deploy to VPS
         uses: appleboy/ssh-action@master
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build-and-push.outputs.image_digest }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          envs: GHCR_USER,GHCR_TOKEN,IMAGE_REF
           script: |
-            # Pull image terbaru
-            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-            
-            # Pindah ke direktori project di server
+            set -eu
+            (setopt pipefail 2>/dev/null || set -o pipefail 2>/dev/null || true)
+
+            [ -n "$IMAGE_REF" ] || { echo "ERROR: IMAGE_REF kosong"; exit 1; }
+            [ -n "$GHCR_TOKEN" ] || { echo "ERROR: GHCR_TOKEN kosong"; exit 1; }
+
+            echo "=== 1. Login GHCR & Pull Digest: $IMAGE_REF ==="
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            docker pull "$IMAGE_REF"
+            EXPECTED_IMAGE_ID=$(docker image inspect --format='{{.Id}}' "$IMAGE_REF")
+            echo "EXPECTED_IMAGE_ID=$EXPECTED_IMAGE_ID"
+
             cd /home/syamban/mixa_trading
-            
-            # Restart service frontend saja
-            docker-compose up -d --no-deps --force-recreate mixa-frontend
-            
-            # Hapus image lama
-            docker image prune -f
+            grep -q "8085:80" docker-compose.yml || { echo "ERROR: docker-compose.yml belum memetakan 8085:80"; exit 1; }
+
+            echo "=== 2. Cek & Migrasi Container Standalone mixa-frontend (1x) ==="
+            if docker container inspect mixa-frontend >/dev/null 2>&1; then
+              COMPOSE_PROJ=$(docker inspect --format='{{index .Config.Labels "com.docker.compose.project"}}' mixa-frontend 2>/dev/null || true)
+              if [ -z "$COMPOSE_PROJ" ]; then
+                echo "Menghapus container standalone lama mixa-frontend agar dikelola Docker Compose..."
+                docker stop mixa-frontend
+                docker rm mixa-frontend
+              else
+                echo "mixa-frontend sudah dikelola Compose project: $COMPOSE_PROJ"
+              fi
+            fi
+
+            echo "=== 3. Update ONLY mixa-frontend (--no-deps) pada 8085:80 ==="
+            FE_IMAGE="$IMAGE_REF" docker compose up -d --no-deps --force-recreate mixa-frontend
+
+            docker image prune -f >/dev/null 2>&1 || true
+            docker logout ghcr.io >/dev/null 2>&1 || true
+
+            echo "=== 4. Verifikasi container, image ID, port 8085, aset 3D, & proxy API ==="
+            OK=0
+            i=1
+            while [ "$i" -le 10 ]; do
+              STATUS=$(docker inspect --format='{{.State.Status}}' mixa-frontend 2>/dev/null || echo "missing")
+              if [ "$STATUS" = "running" ] && curl -fsS http://127.0.0.1:8085/ >/dev/null; then
+                OK=1
+                break
+              fi
+              echo "Menunggu mixa-frontend siap ($i/10, status=$STATUS)..."
+              sleep 2
+              i=$((i + 1))
+            done
+            [ "$OK" -eq 1 ] || { echo "ERROR: Health check mixa-frontend di 8085 gagal"; docker logs --tail 50 mixa-frontend || true; exit 1; }
+
+            RUNNING_IMAGE_ID=$(docker inspect --format='{{.Image}}' mixa-frontend)
+            echo "RUNNING_IMAGE_ID=$RUNNING_IMAGE_ID"
+            if [ "$RUNNING_IMAGE_ID" != "$EXPECTED_IMAGE_ID" ]; then
+              echo "ERROR: Image mixa-frontend tidak cocok! expected=$EXPECTED_IMAGE_ID running=$RUNNING_IMAGE_ID"
+              exit 1
+            fi
+
+            curl -fsSI http://127.0.0.1:8085/models/01_trading_floor_architecture.glb | grep -qi "200"
+            curl -fsSI http://127.0.0.1:8085/draco/draco_decoder.wasm | grep -qi "200"
+            curl -fsS http://127.0.0.1:8085/api/ | grep -qi "AutoTrade"
+
+            echo "FE_HEALTH_OK"

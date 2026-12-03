@@ -11,8 +11,8 @@ export const AGENTS = [
     id: 'fund_manager',
     charPrefix: '04a_FundManager',
     name: 'Fund Manager',
-    roleTitle: 'Owner / Decision Lead',
-    askRole: 'Fund Manager Advisor',
+    roleTitle: 'AI Fund Manager & Capital Allocator',
+    askRole: 'AI Fund Manager',
     glb: '/models/04a_char_fund_manager.glb',
     zone: 'mezzanine',
     homePos: [2.55, 2.63, -5.65],
@@ -28,7 +28,7 @@ export const AGENTS = [
     id: 'mixa_strategist',
     charPrefix: '04b_MixaStrategist',
     name: 'MIXA Strategist',
-    roleTitle: 'Chief Market Strategist (Gemini AI)',
+    roleTitle: 'Chief Market Strategist (Multi-AI)',
     askRole: 'Chief Market Strategist',
     glb: '/models/04b_char_mixa_strategist.glb',
     zone: 'pit',
@@ -126,6 +126,14 @@ export const AGENTS = [
     drawerTarget: 'logs',
     focusOffset: [-2.0, 1.8, 2.8],
   },
+];
+
+export const EXECUTION_PIT_SLOTS = [
+  { homePos: [-0.88, 0.065, 4.9], homeRotY: Math.PI / 2, warRoomPos: [10.85, 0.12, 0.55], warRoomRotY: 0.75 },
+  { homePos: [-5.18, 0.065, 4.9], homeRotY: Math.PI / 2, warRoomPos: [11.65, 0.12, -0.05], warRoomRotY: 1.35 },
+  { homePos: [3.42, 0.065, 4.9], homeRotY: Math.PI / 2, warRoomPos: [11.65, 0.12, -1.05], warRoomRotY: 1.85 },
+  { homePos: [-0.88, 0.065, -0.7], homeRotY: Math.PI / 2, warRoomPos: [9.05, 0.12, 1.05], warRoomRotY: -0.35 },
+  { homePos: [3.42, 0.065, -0.7], homeRotY: Math.PI / 2, warRoomPos: [10.05, 0.12, 1.15], warRoomRotY: 0.15 },
 ];
 
 export const CAMERA_PRESETS = {

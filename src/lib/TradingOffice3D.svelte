@@ -4,7 +4,7 @@
   import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
   import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-  import { ENV_MODELS, AGENTS, CAMERA_PRESETS, MOOD_COLORS } from './office/officeData.js';
+  import { ENV_MODELS, AGENTS, EXECUTION_PIT_SLOTS, CAMERA_PRESETS, MOOD_COLORS } from './office/officeData.js';
 
   import Dashboard from './Dashboard.svelte';
   import Performance from './Performance.svelte';
@@ -55,7 +55,57 @@
 
   let activeCoin = $derived(coins[activeCoinIndex] || coins[0] || null);
   let recentDecisions = $derived(officeBriefing?.recent_decisions || []);
-  let spotlightAgentId = $derived(AGENTS[spotlightAgentIndex % AGENTS.length]?.id || 'mixa_strategist');
+  let coinSpecialists = $derived(officeBriefing?.coin_specialists || []);
+  let visibleCoinSpecialists = $derived(coinSpecialists.slice(0, EXECUTION_PIT_SLOTS.length));
+  let recentMemories = $derived(officeBriefing?.recent_memories || []);
+  let safetyStatus = $derived(officeBriefing?.safety_status || null);
+
+  let coreAgents = $derived(
+    visibleCoinSpecialists.length > 0 ? AGENTS.filter(a => a.id !== 'execution_trader') : AGENTS
+  );
+
+  let displayedAgents = $derived.by(() => {
+    const dynamic = visibleCoinSpecialists.map((cs, idx) => {
+      const slot = EXECUTION_PIT_SLOTS[idx];
+      return {
+        id: cs.id,
+        name: cs.name,
+        roleTitle: cs.role,
+        askRole: cs.role,
+        symbol: cs.symbol,
+        homePos: slot.homePos,
+        homeRotY: slot.homeRotY,
+        warRoomPos: slot.warRoomPos,
+        warRoomRotY: slot.warRoomRotY,
+        defaultPose: 'seated_typing',
+        color: cs.pnl_pct >= 0 ? '#4edea3' : '#ffb3ad',
+        drawerTarget: 'dashboard',
+        focusOffset: [2.4, 1.8, 2.2],
+        isCoinSpecialist: true,
+      };
+    });
+    return [...coreAgents, ...dynamic];
+  });
+
+  let allSelectableAgents = $derived.by(() => {
+    const extra = coinSpecialists.slice(EXECUTION_PIT_SLOTS.length).map(cs => ({
+      id: cs.id,
+      name: cs.name,
+      roleTitle: cs.role,
+      askRole: cs.role,
+      symbol: cs.symbol,
+      defaultPose: 'seated_typing',
+      color: cs.pnl_pct >= 0 ? '#4edea3' : '#ffb3ad',
+      drawerTarget: 'dashboard',
+      focusOffset: [2.4, 1.8, 2.2],
+      isCoinSpecialist: true,
+    }));
+    return [...displayedAgents, ...extra];
+  });
+
+  let spotlightAgentId = $derived(
+    displayedAgents[spotlightAgentIndex % Math.max(1, displayedAgents.length)]?.id || 'mixa_strategist'
+  );
   let totalAsset = $derived.by(() => {
     if (officeBriefing?.total_asset_idr) return officeBriefing.total_asset_idr;
     if (!coins || coins.length === 0) return 0;
@@ -76,30 +126,116 @@
   let currentMood = $derived(officeBriefing?.mood || (globalPnlPct >= 0.5 ? 'bullish' : 'neutral'));
   let moodMeta = $derived(MOOD_COLORS[currentMood] || MOOD_COLORS.neutral);
 
-  let selectedAgentMeta = $derived(AGENTS.find(a => a.id === selectedAgentId) || AGENTS[1]);
-  let selectedAgentLive = $derived(
-    officeBriefing?.agents?.find(a => a.id === selectedAgentId) || {
+  let selectedAgentMeta = $derived(allSelectableAgents.find(a => a.id === selectedAgentId) || AGENTS[0]);
+  let selectedAgentLive = $derived.by(() => {
+    const foundCore = officeBriefing?.agents?.find(a => a.id === selectedAgentId);
+    if (foundCore) return foundCore;
+    const foundCoin = coinSpecialists.find(cs => cs.id === selectedAgentId);
+    if (foundCoin) return foundCoin;
+    return {
       id: selectedAgentMeta.id,
       name: selectedAgentMeta.name,
       role: selectedAgentMeta.roleTitle,
       state: 'monitoring',
       headline: activeCoin?.mixa_insight || 'Memantau pergerakan pasar Indodax...',
-    }
-  );
+    };
+  });
 
   let recommendations = $derived(officeBriefing?.recommendations || []);
 
   // Three.js mutable refs
+  let sceneRef = null;
   let cameraRef = null;
   let controlsRef = null;
   let camAnim = null;
   let moodMaterials = [];
   let pitLightRef = null;
+  let executionTemplateRoot = null;
+  let agentInstances = {};
+  let staticClickableMeshes = [];
+  let clickableMeshes = [];
   let marketWallCtx = null;
   let marketWallTex = null;
   let tickerCtx = null;
   let tickerTex = null;
   let tickerOffset = 0;
+
+  function extractPartsAndBindAgentId(root, agentId, meshOut) {
+    const parts = {};
+    root.traverse(obj => {
+      if (obj.name.endsWith('_Torso')) parts.torso = obj;
+      else if (obj.name.endsWith('_Head')) parts.head = obj;
+      else if (obj.name.endsWith('_Arm_L')) parts.armL = obj;
+      else if (obj.name.endsWith('_Arm_R')) parts.armR = obj;
+      else if (obj.name.endsWith('_Leg_L')) parts.legL = obj;
+      else if (obj.name.endsWith('_Leg_R')) parts.legR = obj;
+
+      if (obj.isMesh) {
+        obj.userData.agentId = agentId;
+        if (meshOut) meshOut.push(obj);
+      }
+    });
+    parts.baseHipY = parts.torso ? parts.torso.position.y : 0.84;
+    parts.baseLegLY = parts.legL ? parts.legL.position.y : 0.84;
+    parts.baseLegRY = parts.legR ? parts.legR.position.y : 0.84;
+    return parts;
+  }
+
+  function rebuildClickableMeshes() {
+    const dynamicMeshes = [];
+    const hasDynamic = visibleCoinSpecialists.length > 0;
+    for (const [id, inst] of Object.entries(agentInstances)) {
+      if (id === 'execution_trader') {
+        if (!hasDynamic && inst.meshes) dynamicMeshes.push(...inst.meshes);
+      } else if (inst.meshes) {
+        dynamicMeshes.push(...inst.meshes);
+      }
+    }
+    clickableMeshes = [...staticClickableMeshes, ...dynamicMeshes];
+  }
+
+  function syncDynamicCoinAvatars() {
+    if (!sceneRef || !executionTemplateRoot || !isSceneReady) return;
+
+    const desiredIds = new Set(visibleCoinSpecialists.map(cs => cs.id));
+    for (const [id, inst] of Object.entries(agentInstances)) {
+      if (inst.isDynamic && !desiredIds.has(id)) {
+        sceneRef.remove(inst.root);
+        delete agentInstances[id];
+      }
+    }
+
+    if (agentInstances.execution_trader) {
+      agentInstances.execution_trader.root.visible = visibleCoinSpecialists.length === 0;
+    }
+
+    for (let idx = 0; idx < visibleCoinSpecialists.length; idx++) {
+      const cs = visibleCoinSpecialists[idx];
+      const slot = EXECUTION_PIT_SLOTS[idx];
+      if (!slot) continue;
+
+      if (!agentInstances[cs.id]) {
+        const cloneRoot = executionTemplateRoot.clone(true);
+        cloneRoot.position.set(...slot.homePos);
+        cloneRoot.rotation.y = slot.homeRotY;
+        cloneRoot.visible = true;
+        const cloneMeshes = [];
+        const parts = extractPartsAndBindAgentId(cloneRoot, cs.id, cloneMeshes);
+        sceneRef.add(cloneRoot);
+        agentInstances[cs.id] = {
+          spec: { ...cs, ...slot, defaultPose: 'seated_typing' },
+          root: cloneRoot,
+          parts,
+          meshes: cloneMeshes,
+          isDynamic: true,
+        };
+      } else {
+        agentInstances[cs.id].spec = { ...cs, ...slot, defaultPose: 'seated_typing' };
+      }
+    }
+
+    rebuildClickableMeshes();
+  }
 
   function focusCamera(presetKey) {
     const preset = CAMERA_PRESETS[presetKey];
@@ -117,8 +253,13 @@
   function focusAgent(agentId) {
     selectedAgentId = agentId;
     showRightPanel = true;
-    const meta = AGENTS.find(a => a.id === agentId);
-    if (!meta || !cameraRef || !controlsRef) return;
+    const meta = allSelectableAgents.find(a => a.id === agentId);
+    if (!meta) return;
+    if (meta.symbol) {
+      const coinIdx = coins.findIndex(c => c.symbol === meta.symbol);
+      if (coinIdx >= 0) activeCoinIndex = coinIdx;
+    }
+    if (!meta.homePos || !cameraRef || !controlsRef) return;
     const base = isWarRoomActive ? meta.warRoomPos : meta.homePos;
     const target = new THREE.Vector3(base[0], base[1] + 1.15, base[2]);
     const pos = new THREE.Vector3(
@@ -285,6 +426,13 @@
     }
   });
 
+  $effect(() => {
+    // Sinkronkan kloning avatar Execution Trader per koin aktif
+    visibleCoinSpecialists;
+    isSceneReady;
+    syncDynamicCoinAvatars();
+  });
+
   async function askSpecialist(e) {
     e?.preventDefault();
     if (!questionInput.trim() || isAsking) return;
@@ -297,7 +445,7 @@
         body: JSON.stringify({
           role: selectedAgentMeta.askRole,
           question: questionInput.trim(),
-          symbol: activeCoin?.symbol || null,
+          symbol: selectedAgentMeta.symbol || activeCoin?.symbol || null,
         }),
       });
       if (res.ok) {
@@ -374,7 +522,7 @@
     window.addEventListener('keydown', onKeyDown);
 
     const bubbleTimer = setInterval(() => {
-      spotlightAgentIndex = (spotlightAgentIndex + 1) % AGENTS.length;
+      spotlightAgentIndex = spotlightAgentIndex + 1;
     }, 8000);
 
     if (!canvasContainer || !hasWebGLSupport()) {
@@ -388,6 +536,7 @@
 
     // === THREE.JS SCENE INIT ===
     const scene = new THREE.Scene();
+    sceneRef = scene;
     scene.background = new THREE.Color('#091122');
     scene.fog = new THREE.FogExp2('#091122', 0.012);
 
@@ -496,8 +645,9 @@
 
     const totalAssets = ENV_MODELS.length + AGENTS.length;
     let loadedAssets = 0;
-    const agentInstances = {};
-    const clickableMeshes = [wallOverlay];
+    agentInstances = {};
+    staticClickableMeshes = [wallOverlay];
+    clickableMeshes = [wallOverlay];
     const holoSpinnerMeshes = [];
 
     const markLoaded = () => {
@@ -505,6 +655,7 @@
       loadProgress = Math.round((loadedAssets / totalAssets) * 100);
       if (loadedAssets >= totalAssets) {
         isSceneReady = true;
+        syncDynamicCoinAvatars();
       }
     };
 
@@ -523,7 +674,7 @@
               }
               if (obj.name.includes('MarketWall') || obj.name.includes('MarketDisplays')) {
                 obj.userData.clickAction = 'open_market_wall';
-                clickableMeshes.push(obj);
+                staticClickableMeshes.push(obj);
               }
               if (obj.name.includes('PitHoloCore_holo')) {
                 holoSpinnerMeshes.push(obj);
@@ -531,6 +682,7 @@
             }
           });
           scene.add(gltf.scene);
+          rebuildClickableMeshes();
           markLoaded();
         },
         undefined,
@@ -542,7 +694,7 @@
       );
     }
 
-    // Load 7 Character GLBs
+    // Load 7 Character GLBs (termasuk template 04c_char_execution_trader.glb untuk kloning spesialis per koin)
     for (const spec of AGENTS) {
       gltfLoader.load(
         spec.glb,
@@ -551,27 +703,19 @@
           root.position.set(...spec.homePos);
           root.rotation.y = spec.homeRotY;
 
-          const parts = {};
-          root.traverse(obj => {
-            if (obj.name.endsWith('_Torso')) parts.torso = obj;
-            else if (obj.name.endsWith('_Head')) parts.head = obj;
-            else if (obj.name.endsWith('_Arm_L')) parts.armL = obj;
-            else if (obj.name.endsWith('_Arm_R')) parts.armR = obj;
-            else if (obj.name.endsWith('_Leg_L')) parts.legL = obj;
-            else if (obj.name.endsWith('_Leg_R')) parts.legR = obj;
+          const charMeshes = [];
+          const parts = extractPartsAndBindAgentId(root, spec.id, charMeshes);
 
-            if (obj.isMesh) {
-              obj.userData.agentId = spec.id;
-              clickableMeshes.push(obj);
+          if (spec.id === 'execution_trader') {
+            executionTemplateRoot = root.clone(true);
+            if (visibleCoinSpecialists.length > 0) {
+              root.visible = false;
             }
-          });
-
-          parts.baseHipY = parts.torso ? parts.torso.position.y : 0.84;
-          parts.baseLegLY = parts.legL ? parts.legL.position.y : 0.84;
-          parts.baseLegRY = parts.legR ? parts.legR.position.y : 0.84;
+          }
 
           scene.add(root);
-          agentInstances[spec.id] = { spec, root, parts };
+          agentInstances[spec.id] = { spec, root, parts, meshes: charMeshes, isDynamic: false };
+          rebuildClickableMeshes();
           markLoaded();
         },
         undefined,
@@ -703,7 +847,7 @@
       const rw = renderer.domElement.clientWidth;
       const rh = renderer.domElement.clientHeight;
 
-      for (const spec of AGENTS) {
+      for (const spec of displayedAgents) {
         const inst = agentInstances[spec.id];
         if (!inst) continue;
         const { root, parts } = inst;
@@ -773,7 +917,9 @@
               parts.legR.position.y = parts.baseLegRY;
               parts.legR.rotation.x = 0;
             }
-            const liveAgent = officeBriefing?.agents?.find(a => a.id === spec.id);
+            const liveAgent =
+              officeBriefing?.agents?.find(a => a.id === spec.id) ||
+              coinSpecialists.find(cs => cs.id === spec.id);
             const isAlert = liveAgent?.state === 'alert' || liveAgent?.state === 'executing';
             if (parts.armR) parts.armR.rotation.x = (isWarRoomActive || isAlert ? 0.96 : 0.72) + Math.sin(phase) * 0.05;
             if (parts.armL) parts.armL.rotation.x = (isWarRoomActive ? 0.45 : 0.14) + Math.cos(phase) * 0.04;
@@ -825,20 +971,31 @@
       marketWallTex?.dispose();
       tickerTex?.dispose();
 
-      // Recursive GPU memory cleanup (geometries, materials, textures)
+      // Unique GPU memory cleanup (aman untuk geometri/material yang dishare antar kloning)
+      const uniqueGeos = new Set();
+      const uniqueMats = new Set();
       scene.traverse(obj => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry) uniqueGeos.add(obj.geometry);
         if (obj.material) {
           const matsArr = Array.isArray(obj.material) ? obj.material : [obj.material];
           for (const m of matsArr) {
-            if (!m) continue;
-            for (const val of Object.values(m)) {
-              if (val && typeof val.dispose === 'function') val.dispose();
-            }
-            m.dispose();
+            if (m) uniqueMats.add(m);
           }
         }
       });
+      for (const g of uniqueGeos) g.dispose();
+      for (const m of uniqueMats) {
+        for (const val of Object.values(m)) {
+          if (val && typeof val.dispose === 'function') val.dispose();
+        }
+        m.dispose();
+      }
+
+      sceneRef = null;
+      executionTemplateRoot = null;
+      agentInstances = {};
+      staticClickableMeshes = [];
+      clickableMeshes = [];
 
       renderer.dispose();
       if (renderer.domElement.parentNode) {
@@ -888,8 +1045,8 @@
   <!-- FLOATING 2D AGENT BADGES & LIVE SPEECH BUBBLES OVER 3D HEADS -->
   {#if isSceneReady && !activeDrawer && !webglUnsupported}
     <div class="pointer-events-none fixed inset-0 z-10 overflow-hidden">
-      {#each AGENTS as spec}
-        {@const live = officeBriefing?.agents?.find(a => a.id === spec.id)}
+      {#each displayedAgents as spec (spec.id)}
+        {@const live = officeBriefing?.agents?.find(a => a.id === spec.id) || coinSpecialists.find(cs => cs.id === spec.id)}
         {@const showBubble =
           showLabels &&
           live?.headline &&
@@ -903,8 +1060,10 @@
           style="opacity: 0; pointer-events: none;"
         >
           {#if showBubble}
-            <div class="max-w-[210px] px-2.5 py-1.5 rounded-xl bg-[#0b1326]/92 border border-white/15 text-[10px] leading-snug text-on-surface shadow-xl backdrop-blur-md">
-              <span class="font-mono font-bold text-primary mr-1">{live.coin_symbol && live.coin_symbol !== '-' ? `[${live.coin_symbol}]` : ''}</span>
+            <div class="max-w-[215px] px-2.5 py-1.5 rounded-xl bg-[#0b1326]/92 border border-white/15 text-[10px] leading-snug text-on-surface shadow-xl backdrop-blur-md">
+              <span class="font-mono font-bold text-primary mr-1">
+                {spec.symbol ? `[${spec.symbol}]` : (live.coin_symbol && live.coin_symbol !== '-' ? `[${live.coin_symbol}]` : '')}
+              </span>
               {truncateBubble(live.headline, 72)}
             </div>
           {/if}
@@ -922,6 +1081,9 @@
               style="background-color: {live?.state === 'alert' ? '#f59e0b' : spec.color};"
             ></span>
             <span>{spec.name}</span>
+            {#if live?.action && live.action !== 'HOLD' && live.action !== 'NEUTRAL' && live.action !== 'HEALTHY'}
+              <span class="text-[9px] font-mono px-1 rounded bg-white/10 text-primary">{live.action}</span>
+            {/if}
           </button>
         </div>
       {/each}
@@ -1052,24 +1214,68 @@
         </button>
       </div>
 
-      <!-- Quick Specialist Switcher -->
-      <div class="px-3 py-2 border-b border-white/10 flex gap-1.5 overflow-x-auto">
-        {#each AGENTS as ag}
-          <button
-            onclick={() => focusAgent(ag.id)}
-            class="px-2 py-1 rounded-md text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors
-              {selectedAgentId === ag.id ? 'bg-primary text-on-primary' : 'bg-white/5 text-on-surface-variant hover:text-white'}"
-          >
-            {ag.name}
-          </button>
-        {/each}
+      <!-- AI Autonomy & Hard Safety Rails Strip -->
+      {#if safetyStatus}
+        <div class="px-3 py-2 border-b border-white/10 bg-black/25 flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono">
+          <div class="flex items-center gap-1.5">
+            <span class="px-1.5 py-0.5 rounded font-bold {safetyStatus.ai_autonomous_enabled ? 'bg-[#4edea3]/15 text-[#4edea3] border border-[#4edea3]/30' : 'bg-white/10 text-on-surface-variant'}">
+              {safetyStatus.ai_autonomous_enabled ? 'AI OTONOM' : 'AI MANUAL'}
+            </span>
+            {#if safetyStatus.circuit_breaker_triggered}
+              <span class="px-1.5 py-0.5 rounded font-bold bg-[#ffb4ab]/20 text-[#ffb4ab] border border-[#ffb4ab]/40">
+                CIRCUIT BREAKER
+              </span>
+            {/if}
+          </div>
+          <div class="text-on-surface-variant flex items-center gap-2">
+            <span>
+              Daily: <strong class="{safetyStatus.daily_realized_pnl_pct >= 0 ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}">{safetyStatus.daily_realized_pnl_pct >= 0 ? '+' : ''}{safetyStatus.daily_realized_pnl_pct}%</strong> / -{safetyStatus.daily_max_loss_pct}%
+            </span>
+            <span>•</span>
+            <span>{safetyStatus.total_lessons_learned} Memori</span>
+          </div>
+        </div>
+      {/if}
+
+      <!-- Core Agents & Per-Coin Specialists Switcher -->
+      <div class="px-3 py-2 border-b border-white/10 space-y-1.5">
+        <div class="flex gap-1.5 overflow-x-auto">
+          {#each coreAgents as ag}
+            <button
+              onclick={() => focusAgent(ag.id)}
+              class="px-2 py-1 rounded-md text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors
+                {selectedAgentId === ag.id ? 'bg-primary text-on-primary' : 'bg-white/5 text-on-surface-variant hover:text-white'}"
+            >
+              {ag.name}
+            </button>
+          {/each}
+        </div>
+        {#if coinSpecialists.length > 0}
+          <div class="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-white/5">
+            <span class="text-[9px] font-mono uppercase text-on-surface-variant shrink-0">Koin Desk:</span>
+            {#each coinSpecialists as cs}
+              <button
+                onclick={() => focusAgent(cs.id)}
+                class="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors flex items-center gap-1
+                  {selectedAgentId === cs.id ? 'bg-tertiary text-black' : 'bg-white/5 text-on-surface-variant hover:text-white'}"
+              >
+                <span>{cs.base_coin}</span>
+                {#if cs.trade_count > 0}
+                  <span class="opacity-75">({cs.win_rate}%)</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       <div class="flex-1 overflow-y-auto p-4 space-y-4">
         <!-- Live Specialist Report -->
-        <div class="bg-surface-container/80 rounded-xl p-3.5 border border-white/10">
-          <div class="flex items-center justify-between mb-1.5">
-            <span class="text-[10px] font-mono uppercase tracking-wider text-primary font-bold">Laporan Langsung</span>
+        <div class="bg-surface-container/80 rounded-xl p-3.5 border border-white/10 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-mono uppercase tracking-wider text-primary font-bold">
+              {selectedAgentLive.ai_powered ? 'Laporan AI Live' : 'Laporan Langsung'}
+            </span>
             <button
               onclick={() => (activeDrawer = selectedAgentMeta.drawerTarget)}
               class="text-[10px] text-tertiary hover:underline font-bold cursor-pointer"
@@ -1078,6 +1284,27 @@
             </button>
           </div>
           <p class="text-xs text-on-surface leading-relaxed">{selectedAgentLive.headline}</p>
+          {#if selectedAgentLive.confidence > 0 || selectedAgentLive.trade_count > 0}
+            <div class="pt-1.5 border-t border-white/10 flex flex-wrap gap-2 text-[10px] font-mono text-on-surface-variant">
+              {#if selectedAgentLive.action}
+                <span>Aksi: <strong class="text-white">{selectedAgentLive.action}</strong></span>
+              {/if}
+              {#if selectedAgentLive.confidence > 0}
+                <span>Conf: <strong class="text-primary">{selectedAgentLive.confidence}%</strong></span>
+              {/if}
+              {#if selectedAgentLive.position_size_mult}
+                <span>Size: <strong class="text-tertiary">x{Number(selectedAgentLive.position_size_mult).toFixed(2)}</strong></span>
+              {/if}
+              {#if selectedAgentLive.trade_count > 0}
+                <span>WR: <strong class="text-white">{selectedAgentLive.win_rate}%</strong> ({selectedAgentLive.trade_count}x)</span>
+              {/if}
+            </div>
+          {/if}
+          {#if selectedAgentLive.latest_lesson}
+            <p class="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2.5 py-1.5">
+              Memori DB: {selectedAgentLive.latest_lesson}
+            </p>
+          {/if}
         </div>
 
         <!-- Pending Recommendations / Decisions -->
@@ -1172,6 +1399,33 @@
             </div>
           {/if}
         </div>
+
+        <!-- Memori & Pembelajaran AI (DB Self-Learning) -->
+        {#if recentMemories.length > 0}
+          <div class="pt-2 border-t border-white/10">
+            <h4 class="text-xs font-black uppercase tracking-wider text-primary mb-2 flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px]">neurology</span>
+              Memori & Pembelajaran AI ({recentMemories.length})
+            </h4>
+            <div class="space-y-1.5">
+              {#each recentMemories.slice(0, 5) as mem}
+                <div class="p-2 rounded-lg bg-white/5 border border-white/5 text-[11px]">
+                  <div class="flex items-center justify-between gap-1 font-mono">
+                    <span class="font-bold {mem.outcome === 'WIN' ? 'text-[#4edea3]' : mem.outcome === 'LOSS' || mem.outcome === 'VETO' ? 'text-[#ffb4ab]' : 'text-tertiary'}">
+                      {mem.outcome} • {mem.symbol}
+                    </span>
+                    {#if mem.pnl_pct !== null && mem.pnl_pct !== undefined}
+                      <span class="{mem.pnl_pct >= 0 ? 'text-[#4edea3]' : 'text-[#ffb4ab]'}">
+                        {mem.pnl_pct >= 0 ? '+' : ''}{Number(mem.pnl_pct).toFixed(2)}%
+                      </span>
+                    {/if}
+                  </div>
+                  <p class="text-on-surface-variant mt-0.5 leading-snug">{mem.lesson}</p>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
 
         <!-- Recent War Room Decisions Log -->
         {#if recentDecisions.length > 0}

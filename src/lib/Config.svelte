@@ -5,6 +5,9 @@
   let aiProvider = $state('google');
   let aiBaseUrl = $state('');
   let aiApiKey = $state('');
+  let aiAutonomousEnabled = $state(true);
+  let dailyMaxLossPct = $state(3.0);
+  let aiMinConfidence = $state(60);
   let showAiApiKey = $state(false);
   let hasServerDefaultAiKey = $state(false);
   let isTestingAI = $state(false);
@@ -103,6 +106,9 @@
         if (data.ai_provider) aiProvider = data.ai_provider;
         if (data.ai_base_url !== undefined) aiBaseUrl = data.ai_base_url;
         if (data.ai_api_key !== undefined) aiApiKey = data.ai_api_key;
+        if (data.ai_autonomous_enabled !== undefined) aiAutonomousEnabled = Boolean(data.ai_autonomous_enabled);
+        if (data.daily_max_loss_pct !== undefined) dailyMaxLossPct = Number(data.daily_max_loss_pct);
+        if (data.ai_min_confidence !== undefined) aiMinConfidence = Number(data.ai_min_confidence);
         if (data.has_server_default_ai_key !== undefined) {
           hasServerDefaultAiKey = Boolean(data.has_server_default_ai_key);
         }
@@ -130,6 +136,9 @@
           ai_provider: aiProvider,
           ai_base_url: aiBaseUrl,
           ai_api_key: aiApiKey,
+          ai_autonomous_enabled: aiAutonomousEnabled,
+          daily_max_loss_pct: dailyMaxLossPct,
+          ai_min_confidence: aiMinConfidence,
           initial_balance: initialBalance,
           telegram_token: telegramToken,
           telegram_chat_id: telegramChatId,
@@ -397,6 +406,74 @@
               {saveError}
             </div>
           {/if}
+        </div>
+
+        <!-- Otonomi AI Fund Manager & Pagar Pengaman (Hard Safety Rails) -->
+        <div class="pt-6 border-t border-white/10 space-y-4">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <h3 class="text-title-md font-bold flex items-center gap-2">
+                <span class="material-symbols-outlined text-[#4edea3]">security</span>
+                Otonomi AI Fund Manager & Pagar Pengaman
+              </h3>
+              <p class="text-xs text-on-surface-variant mt-1">
+                Izinkan tim agen AI mem-veto sinyal berisiko, mengatur porsi modal (0.5x–1.25x), dan belajar dari histori DB, dengan batas rugi harian keras.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Toggle Otonomi AI Fund Manager"
+              onclick={() => aiAutonomousEnabled = !aiAutonomousEnabled}
+              class="relative w-12 h-6 rounded-full transition-colors duration-300 shrink-0 {aiAutonomousEnabled ? 'bg-[#4edea3]' : 'bg-background border border-white/20'}"
+            >
+              <span class="absolute top-0.5 left-0.5 bg-white w-5 h-5 rounded-full transition-transform duration-300 {aiAutonomousEnabled ? 'translate-x-6' : 'translate-x-0'}"></span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label for="daily-max-loss" class="block text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">
+                Circuit Breaker Rugi Harian (%)
+              </label>
+              <input
+                id="daily-max-loss"
+                type="number"
+                step="0.5"
+                min="0.5"
+                max="25"
+                bind:value={dailyMaxLossPct}
+                class="w-full bg-background border border-white/10 rounded-lg px-4 py-3 text-on-surface focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors font-mono text-sm"
+              />
+              <p class="text-[11px] text-on-surface-variant mt-1">Entry BUY baru otomatis diblokir jika rugi harian mencapai -{dailyMaxLossPct}%.</p>
+            </div>
+            <div>
+              <label for="ai-min-confidence" class="block text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">
+                Minimum Confidence AI (%)
+              </label>
+              <input
+                id="ai-min-confidence"
+                type="number"
+                step="5"
+                min="30"
+                max="95"
+                bind:value={aiMinConfidence}
+                class="w-full bg-background border border-white/10 rounded-lg px-4 py-3 text-on-surface focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors font-mono text-sm"
+              />
+              <p class="text-[11px] text-on-surface-variant mt-1">Sinyal BUY di bawah {aiMinConfidence}% otomatis ditahan oleh AI Fund Manager.</p>
+            </div>
+          </div>
+
+          <div class="flex justify-end">
+            <button
+              type="button"
+              onclick={saveConfig}
+              disabled={isSaving}
+              class="bg-primary text-background px-5 py-2.5 rounded-lg font-bold text-sm hover:bg-primary/90 transition-colors flex items-center gap-2 disabled:opacity-50"
+            >
+              <span class="material-symbols-outlined text-base">save</span>
+              {isSaving ? 'Menyimpan...' : 'Simpan Pengaturan AI & Safety'}
+            </button>
+          </div>
         </div>
 
         <!-- Telegram Config -->

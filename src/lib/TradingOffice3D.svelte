@@ -52,6 +52,8 @@
   let askResult = $state(null);
   let resolvingId = $state('');
   let decisionFeedback = $state('');
+  let isCuratingAI = $state(false);
+  let curateFeedback = $state('');
 
   let activeCoin = $derived(coins[activeCoinIndex] || coins[0] || null);
   let recentDecisions = $derived(officeBriefing?.recent_decisions || []);
@@ -59,6 +61,7 @@
   let visibleCoinSpecialists = $derived(coinSpecialists.slice(0, EXECUTION_PIT_SLOTS.length));
   let recentMemories = $derived(officeBriefing?.recent_memories || []);
   let safetyStatus = $derived(officeBriefing?.safety_status || null);
+  let latestMeeting = $derived(officeBriefing?.latest_meeting || null);
 
   let coreAgents = $derived(
     visibleCoinSpecialists.length > 0 ? AGENTS.filter(a => a.id !== 'execution_trader') : AGENTS
@@ -458,6 +461,33 @@
       askResult = { summary: 'Koneksi ke server terputus.', sentiment: 'NEUTRAL', confidence: 0 };
     } finally {
       isAsking = false;
+    }
+  }
+
+  async function runWarRoomCurate() {
+    if (isCuratingAI) return;
+    isCuratingAI = true;
+    curateFeedback = '';
+    if (!isWarRoomActive) {
+      isWarRoomActive = true;
+      focusCamera('war_room');
+    }
+    try {
+      const res = await fetch('/api/office/curate', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.report) {
+        const rep = data.report;
+        curateFeedback = `Rapat selesai: +${rep.added?.length || 0} tambah, ~${rep.reconfigured?.length || 0} atur, ${rep.deactivated?.length || 0} nonaktif, ${rep.deleted?.length || 0} hapus.`;
+        if (onRefreshBriefing && data.snapshot) {
+          await onRefreshBriefing(data.snapshot);
+        }
+      } else {
+        curateFeedback = data.detail || 'Gagal menjalankan rapat riset AI.';
+      }
+    } catch (err) {
+      curateFeedback = 'Koneksi terputus saat rapat riset AI.';
+    } finally {
+      isCuratingAI = false;
     }
   }
 
@@ -1300,10 +1330,49 @@
               {/if}
             </div>
           {/if}
+          {#if selectedAgentLive.target_buy_price > 0}
+            <div class="text-[11px] font-mono bg-primary/10 border border-primary/25 rounded-lg px-2.5 py-1.5 text-primary">
+              Target Beli AI: <strong>Rp {Math.round(selectedAgentLive.target_buy_price).toLocaleString('id-ID')}</strong>
+              {#if selectedAgentLive.target_buy_reason}
+                <span class="block text-[10px] text-on-surface-variant font-sans mt-0.5">{selectedAgentLive.target_buy_reason}</span>
+              {/if}
+            </div>
+          {/if}
           {#if selectedAgentLive.latest_lesson}
             <p class="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2.5 py-1.5">
               Memori DB: {selectedAgentLive.latest_lesson}
             </p>
+          {/if}
+        </div>
+
+        <!-- Notulen Rapat Riset & Kurasi Internal AI -->
+        <div class="bg-surface-container/70 rounded-xl p-3 border border-amber-400/20 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h4 class="text-[11px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1">
+              <span class="material-symbols-outlined text-[14px]">diversity_3</span>
+              Rapat Internal Tim AI
+            </h4>
+            <button
+              onclick={runWarRoomCurate}
+              disabled={isCuratingAI}
+              class="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold hover:bg-amber-500/30 cursor-pointer disabled:opacity-50"
+            >
+              {isCuratingAI ? 'Meriset...' : 'Rapat Riset AI'}
+            </button>
+          </div>
+          {#if curateFeedback}
+            <p class="text-[10px] font-mono text-primary">{curateFeedback}</p>
+          {/if}
+          {#if latestMeeting}
+            <p class="text-[11px] text-on-surface leading-snug">{latestMeeting.meeting_minutes}</p>
+            <div class="flex flex-wrap gap-1 text-[10px] font-mono">
+              <span class="px-1.5 py-0.5 rounded bg-primary/15 text-primary">+{latestMeeting.added_count || 0}</span>
+              <span class="px-1.5 py-0.5 rounded bg-tertiary/15 text-tertiary">~{latestMeeting.reconfigured_count || 0}</span>
+              <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">Off:{latestMeeting.deactivated_count || 0}</span>
+              <span class="px-1.5 py-0.5 rounded bg-[#ffb4ab]/15 text-[#ffb4ab]">Del:{latestMeeting.deleted_count || 0}</span>
+            </div>
+          {:else}
+            <p class="text-[11px] text-on-surface-variant">Klik "Rapat Riset AI" untuk kurasi koin & parameter Bot Management otomatis.</p>
           {/if}
         </div>
 

@@ -2,7 +2,18 @@
   let { coins = [] } = $props();
 
   const botIcons = ['trending_up', 'grid_view', 'bolt', 'account_balance_wallet'];
-  const availableStrategies = ['Gemini AI', 'MA Crossover', 'Grid Trading', 'RSI Breakout', 'Scalping', 'Bollinger Bands'];
+  const strategyOptions = [
+    { value: 'Gemini AI', label: 'AI Autonomous (Custom LLM)' },
+    { value: 'MA Crossover', label: 'MA Crossover' },
+    { value: 'Grid Trading', label: 'Grid Trading' },
+    { value: 'RSI Breakout', label: 'RSI Breakout' },
+    { value: 'Bollinger Bands', label: 'Bollinger Bands' },
+  ];
+
+  function formatStrategy(val) {
+    if (val === 'Gemini AI') return 'AI Autonomous (Custom LLM)';
+    return val || 'MA Crossover';
+  }
   
   const coinDict = {
     'BTC': 'Bitcoin',
@@ -44,6 +55,11 @@
 
   let newCoinSymbol = $state('');
   let isAddingCoin = $state(false);
+  let isCurating = $state(false);
+  let curateReport = $state(null);
+  let curateError = $state('');
+  let localCoins = $state(null);
+  let displayCoins = $derived(localCoins ?? coins);
   
   let autoScreenerEnabled = $state(false);
   let maxActiveCoins = $state(5);
@@ -84,6 +100,30 @@
       });
     } catch(e) {
       console.error("Gagal menyimpan max koin", e);
+    }
+  }
+
+  async function runAICurate() {
+    if (isCurating) return;
+    isCurating = true;
+    curateReport = null;
+    curateError = '';
+    try {
+      const res = await fetch('/api/office/curate', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.report) {
+        curateReport = data.report;
+        const stRes = await fetch('/api/status');
+        if (stRes.ok) {
+          localCoins = await stRes.json();
+        }
+      } else {
+        curateError = data.detail || 'Gagal menjalankan rapat riset & kurasi AI.';
+      }
+    } catch (e) {
+      curateError = 'Koneksi ke server gagal saat menjalankan kurasi AI.';
+    } finally {
+      isCurating = false;
     }
   }
 
@@ -222,7 +262,17 @@
       <p class="text-on-surface-variant text-body-sm">Monitor and control your automated trading strategies in real-time.</p>
     </div>
     
-    <div class="flex items-center gap-4">
+    <div class="flex flex-wrap items-center gap-3">
+      <button
+        type="button"
+        onclick={runAICurate}
+        disabled={isCurating}
+        class="flex items-center gap-2 bg-amber-500/20 text-amber-300 border border-amber-400/40 px-4 py-2 rounded-xl font-bold text-sm hover:bg-amber-500/30 transition-all cursor-pointer disabled:opacity-50"
+      >
+        <span class="material-symbols-outlined text-[18px] {isCurating ? 'animate-spin' : ''}">{isCurating ? 'refresh' : 'groups'}</span>
+        {isCurating ? 'Rapat Riset AI...' : 'Rapat Riset & Kurasi AI'}
+      </button>
+
       <div class="flex items-center gap-2 bg-surface-container border border-white/10 rounded-xl px-4 py-2">
         <span class="text-on-surface text-sm font-bold flex items-center gap-2">
           <span class="material-symbols-outlined text-primary text-[18px]">radar</span>
@@ -263,8 +313,37 @@
     </div>
   </div>
 
+  {#if curateError}
+    <div class="rounded-xl p-4 bg-[#ffb4ab]/10 border border-[#ffb4ab]/30 text-[#ffb4ab] text-sm">
+      {curateError}
+    </div>
+  {/if}
+
+  {#if curateReport}
+    <div class="glass-card rounded-xl p-4 border border-amber-400/30 bg-amber-500/5 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+          <span class="material-symbols-outlined text-[16px]">gavel</span>
+          Hasil Rapat Riset & Kurasi AI
+        </span>
+        <div class="flex flex-wrap gap-1.5 text-[11px] font-mono">
+          <span class="px-2 py-0.5 rounded bg-primary/15 text-primary">+{curateReport.added?.length || 0} Tambah</span>
+          <span class="px-2 py-0.5 rounded bg-tertiary/15 text-tertiary">~{curateReport.reconfigured?.length || 0} Atur</span>
+          <span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">{curateReport.deactivated?.length || 0} Nonaktif</span>
+          <span class="px-2 py-0.5 rounded bg-[#ffb4ab]/15 text-[#ffb4ab]">{curateReport.deleted?.length || 0} Hapus</span>
+        </div>
+      </div>
+      <p class="text-sm text-on-surface">{curateReport.meeting_minutes}</p>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-on-surface-variant pt-1">
+        <div><strong class="text-tertiary">News:</strong> {curateReport.news_brief}</div>
+        <div><strong class="text-primary">Quant:</strong> {curateReport.quant_brief}</div>
+        <div><strong class="text-amber-300">Risk:</strong> {curateReport.risk_brief}</div>
+      </div>
+    </div>
+  {/if}
+
   <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-    {#each coins as coin, i}
+    {#each displayCoins as coin, i}
       <div class="glass-card rounded-xl p-4 flex flex-col gap-4 transition-all hover:scale-[1.01] bot-active-glow relative overflow-hidden group">
         <div class="flex justify-between items-start">
           <div class="flex items-center gap-3">
@@ -282,9 +361,14 @@
             </div>
           </div>
           <div class="flex flex-col items-end gap-2">
-            <span class="text-[10px] text-label-mono text-primary py-1 px-2 bg-primary/10 rounded-full font-bold uppercase">
-              {coin.mode || 'AUTO'}
-            </span>
+            <div class="flex items-center gap-1">
+              {#if coin.ai_auto_configured}
+                <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 font-bold">AI AUTO</span>
+              {/if}
+              <span class="text-[10px] text-label-mono text-primary py-1 px-2 bg-primary/10 rounded-full font-bold uppercase">
+                {coin.mode || 'AUTO'}
+              </span>
+            </div>
             <button onclick={() => openSettings(coin)} class="text-on-surface-variant hover:text-primary transition-colors">
               <span class="material-symbols-outlined text-[18px]">settings</span>
             </button>
@@ -294,7 +378,7 @@
         <div class="grid grid-cols-2 gap-4 py-4 border-y border-white/5">
           <div>
             <p class="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Strategy</p>
-            <p class="text-body-md text-on-surface font-semibold">{coin.strategy || 'MA Crossover'}</p>
+            <p class="text-body-md text-on-surface font-semibold">{formatStrategy(coin.strategy)}</p>
           </div>
           <div>
             <p class="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Sinyal</p>
@@ -311,6 +395,19 @@
             {:else}
               <p class="text-data-numeric text-on-surface-variant">HOLD</p>
             {/if}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-[11px] font-mono bg-black/20 rounded-lg px-3 py-2 border border-white/5">
+          <div>
+            <span class="text-on-surface-variant block text-[9px] uppercase">Target Beli AI</span>
+            <span class="text-primary font-bold">
+              {coin.ai_target_buy_price > 0 ? `Rp ${Math.round(coin.ai_target_buy_price).toLocaleString('id-ID')}` : 'Menunggu AI'}
+            </span>
+          </div>
+          <div>
+            <span class="text-on-surface-variant block text-[9px] uppercase">Modal / TP / SL</span>
+            <span class="text-on-surface">Rp {Math.round(coin.buy_amount || 20000).toLocaleString('id-ID')} ({coin.take_profit_pct || 5}%/{coin.stop_loss_pct || 3}%)</span>
           </div>
         </div>
 
@@ -337,11 +434,11 @@
   <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mt-4">
     <div class="glass-card rounded-xl p-4 border-l-4 border-primary">
       <p class="text-[10px] uppercase tracking-widest text-on-surface-variant mb-2">Total Pairs</p>
-      <h4 class="text-data-numeric text-headline-md text-on-surface">{coins.length}</h4>
+      <h4 class="text-data-numeric text-headline-md text-on-surface">{displayCoins.length}</h4>
     </div>
     <div class="glass-card rounded-xl p-4 border-l-4 border-primary">
       <p class="text-[10px] uppercase tracking-widest text-on-surface-variant mb-2">Active Bots</p>
-      <h4 class="text-data-numeric text-headline-md text-primary">{coins.filter(c => c.is_active).length}</h4>
+      <h4 class="text-data-numeric text-headline-md text-primary">{displayCoins.filter(c => c.is_active).length}</h4>
     </div>
     <div class="glass-card rounded-xl p-4 border-l-4 border-tertiary">
       <p class="text-[10px] uppercase tracking-widest text-on-surface-variant mb-2">Engine</p>
@@ -349,7 +446,7 @@
     </div>
     <div class="glass-card rounded-xl p-4 border-l-4 border-outline">
       <p class="text-[10px] uppercase tracking-widest text-on-surface-variant mb-2">Database</p>
-      <h4 class="text-data-numeric text-headline-md text-on-surface">SQLite</h4>
+      <h4 class="text-data-numeric text-headline-md text-on-surface">PostgreSQL</h4>
     </div>
   </div>
 </div>
@@ -426,8 +523,8 @@
       <div class="{formUseAutotune ? 'opacity-50 pointer-events-none' : ''}">
         <label class="block text-body-md font-bold text-on-surface-variant mb-2">Strategi Aktif</label>
         <select bind:value={formStrategy} class="w-full bg-surface-container border border-white/10 rounded-xl px-5 py-4 text-lg text-on-surface focus:outline-none focus:border-primary cursor-pointer">
-          {#each availableStrategies as strat}
-            <option value={strat}>{strat}</option>
+          {#each strategyOptions as strat}
+            <option value={strat.value}>{strat.label}</option>
           {/each}
         </select>
         <p class="text-sm text-tertiary mt-2">*Berbagai strategi sekarang didukung sepenuhnya oleh mesin bot.</p>

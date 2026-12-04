@@ -6,6 +6,7 @@
   let aiBaseUrl = $state('');
   let aiApiKey = $state('');
   let aiAutonomousEnabled = $state(true);
+  let aiPortfolioManagerEnabled = $state(true);
   let dailyMaxLossPct = $state(3.0);
   let aiMinConfidence = $state(60);
   let showAiApiKey = $state(false);
@@ -107,6 +108,7 @@
         if (data.ai_base_url !== undefined) aiBaseUrl = data.ai_base_url;
         if (data.ai_api_key !== undefined) aiApiKey = data.ai_api_key;
         if (data.ai_autonomous_enabled !== undefined) aiAutonomousEnabled = Boolean(data.ai_autonomous_enabled);
+        if (data.ai_portfolio_manager_enabled !== undefined) aiPortfolioManagerEnabled = Boolean(data.ai_portfolio_manager_enabled);
         if (data.daily_max_loss_pct !== undefined) dailyMaxLossPct = Number(data.daily_max_loss_pct);
         if (data.ai_min_confidence !== undefined) aiMinConfidence = Number(data.ai_min_confidence);
         if (data.has_server_default_ai_key !== undefined) {
@@ -137,6 +139,7 @@
           ai_base_url: aiBaseUrl,
           ai_api_key: aiApiKey,
           ai_autonomous_enabled: aiAutonomousEnabled,
+          ai_portfolio_manager_enabled: aiPortfolioManagerEnabled,
           daily_max_loss_pct: dailyMaxLossPct,
           ai_min_confidence: aiMinConfidence,
           initial_balance: initialBalance,
@@ -430,6 +433,23 @@
             </button>
           </div>
 
+          <div class="flex items-center justify-between gap-3 pt-2 border-t border-white/5">
+            <div>
+              <h4 class="text-sm font-bold text-on-surface">Kurasi Portofolio & Bot Management Otomatis (Rapat AI)</h4>
+              <p class="text-xs text-on-surface-variant mt-0.5">
+                Izinkan tim agen meriset pasar dan otomatis menambah, mengatur strategi/TP/SL/harga beli, menonaktifkan sementara, atau menghapus koin (tetap melarang penyentuhan koin yang sedang hold posisi).
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Toggle Kurasi Portofolio Otomatis"
+              onclick={() => aiPortfolioManagerEnabled = !aiPortfolioManagerEnabled}
+              class="relative w-12 h-6 rounded-full transition-colors duration-300 shrink-0 {aiPortfolioManagerEnabled ? 'bg-[#4edea3]' : 'bg-background border border-white/20'}"
+            >
+              <span class="absolute top-0.5 left-0.5 bg-white w-5 h-5 rounded-full transition-transform duration-300 {aiPortfolioManagerEnabled ? 'translate-x-6' : 'translate-x-0'}"></span>
+            </button>
+          </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label for="daily-max-loss" class="block text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">
@@ -539,6 +559,23 @@
           <h3 class="text-title-md font-bold mb-4 flex items-center gap-2">
             <span class="material-symbols-outlined text-tertiary">key</span> API Key Indodax
           </h3>
+          <div class="flex items-center justify-between gap-3 pt-2 border-t border-white/5">
+            <div>
+              <h4 class="text-sm font-bold text-on-surface">Kurasi Portofolio & Bot Management Otomatis (Rapat AI)</h4>
+              <p class="text-xs text-on-surface-variant mt-0.5">
+                Izinkan tim agen meriset pasar dan otomatis menambah, mengatur strategi/TP/SL/harga beli, menonaktifkan sementara, atau menghapus koin (tetap melarang penyentuhan koin yang sedang hold posisi).
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Toggle Kurasi Portofolio Otomatis"
+              onclick={() => aiPortfolioManagerEnabled = !aiPortfolioManagerEnabled}
+              class="relative w-12 h-6 rounded-full transition-colors duration-300 shrink-0 {aiPortfolioManagerEnabled ? 'bg-[#4edea3]' : 'bg-background border border-white/20'}"
+            >
+              <span class="absolute top-0.5 left-0.5 bg-white w-5 h-5 rounded-full transition-transform duration-300 {aiPortfolioManagerEnabled ? 'translate-x-6' : 'translate-x-0'}"></span>
+            </button>
+          </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label for="indodax-api-key" class="block text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">API Key</label>

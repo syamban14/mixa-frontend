@@ -2,12 +2,36 @@
   import { onMount } from 'svelte';
   import { createChart, CandlestickSeries } from 'lightweight-charts';
 
-  let { coin, coins = [] } = $props();
+  let { coin, coins = [], onRefreshStatus = () => {} } = $props();
 
   let chartContainer = $state(null);
   let chart;
   let candleSeries;
   let initialBalance = $state(0);
+  let isSyncingBalance = $state(false);
+  let syncedOverride = $state(null);
+
+  async function syncBalance() {
+    if (isSyncingBalance) return;
+    isSyncingBalance = true;
+    try {
+      const res = await fetch('/api/balance/sync', { method: 'POST' });
+      if (res.ok) {
+        syncedOverride = await res.json();
+        await onRefreshStatus();
+      }
+    } catch (e) {
+      console.error('Gagal sinkronisasi saldo Indodax:', e);
+    } finally {
+      isSyncingBalance = false;
+    }
+  }
+
+  let activeOverride = $derived(
+    syncedOverride && (syncedOverride.synced_at || 0) >= (coin?.balance_synced_at || 0)
+      ? syncedOverride
+      : null
+  );
 
   // P&L per Koin
   let pnlPct = $derived(
@@ -16,14 +40,17 @@
       : 0
   );
 
-  // Global Portfolio
+  // Global Portfolio (gunakan valuasi live Indodax dari backend agar sinkron dengan aplikasi Indodax)
   let totalAsset = $derived.by(() => {
+    if (typeof activeOverride?.total_asset_idr === 'number') return activeOverride.total_asset_idr;
+    if (typeof coin?.portfolio_total_asset_idr === 'number') return coin.portfolio_total_asset_idr;
+    if (typeof coins[0]?.portfolio_total_asset_idr === 'number') return coins[0].portfolio_total_asset_idr;
     if (!coins || coins.length === 0) return 0;
-    let idr = coins[0].balances?.IDR || 0;
+    let idr = coins[0].balances?._total?.IDR ?? coins[0].balances?.IDR ?? 0;
     let cryptoValue = 0;
     for (const c of coins) {
       const koin_utama = c.symbol.split('/')[0];
-      const crypto_amt = c.balances?.[koin_utama] || 0;
+      const crypto_amt = c.balances?._total?.[koin_utama] ?? c.balances?.[koin_utama] ?? 0;
       cryptoValue += crypto_amt * c.current_price;
     }
     return idr + cryptoValue;
@@ -43,13 +70,21 @@
   let specificCoinBalance = $derived.by(() => {
     if (!coin || !coin.balances) return 0;
     const koin_utama = coin.symbol.split('/')[0];
-    return coin.balances[koin_utama] || 0;
+    return coin.balances?._total?.[koin_utama] ?? coin.balances[koin_utama] ?? 0;
   });
 
-  // Saldo IDR
+  // Saldo IDR bebas & tertahan di open order
   let idrBalance = $derived.by(() => {
+    if (typeof activeOverride?.idr_free === 'number') return activeOverride.idr_free;
+    if (typeof coin?.idr_free === 'number') return coin.idr_free;
     if (!coin || !coin.balances) return 0;
     return coin.balances['IDR'] || 0;
+  });
+
+  let idrUsed = $derived.by(() => {
+    if (typeof activeOverride?.idr_used === 'number') return activeOverride.idr_used;
+    if (typeof coin?.idr_used === 'number') return coin.idr_used;
+    return coin?.balances?._used?.IDR || 0;
   });
 
   let coinPnlIdr = $derived(
@@ -160,10 +195,21 @@
     <div class="relative z-10">
       <div class="flex justify-between items-start mb-4">
         <p class="text-label-mono text-on-surface-variant uppercase tracking-wider">Total Aset Portfolio</p>
-        <span class="material-symbols-outlined text-primary text-xl">account_balance_wallet</span>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onclick={syncBalance}
+            disabled={isSyncingBalance}
+            title="Sinkronkan Saldo Indodax"
+            class="w-7 h-7 rounded-lg bg-white/5 hover:bg-primary/20 border border-white/10 hover:border-primary/40 flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <span class="material-symbols-outlined text-[16px] {isSyncingBalance ? 'animate-spin' : ''}">sync</span>
+          </button>
+          <span class="material-symbols-outlined text-primary text-xl">account_balance_wallet</span>
+        </div>
       </div>
       <h2 class="text-[32px] font-black text-on-surface font-sans text-gradient-primary">
-        Rp {totalAsset.toLocaleString('id-ID')}
+        Rp {Math.round(totalAsset).toLocaleString('id-ID')}
       </h2>
       
       <div class="flex flex-col gap-3 mt-4">
@@ -174,7 +220,10 @@
           </div>
           <div>
             <span class="text-on-surface-variant block mb-1">Sisa Saldo IDR</span>
-            <span class="font-bold text-primary">Rp {idrBalance.toLocaleString('id-ID')}</span>
+            <span class="font-bold text-primary">Rp {Math.round(idrBalance).toLocaleString('id-ID')}</span>
+            {#if idrUsed > 0}
+              <span class="block text-[10px] text-amber-400 font-mono mt-0.5">Tertahan Order: Rp {Math.round(idrUsed).toLocaleString('id-ID')}</span>
+            {/if}
           </div>
         </div>
 

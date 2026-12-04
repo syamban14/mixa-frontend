@@ -112,17 +112,54 @@
   let spotlightAgentId = $derived(
     displayedAgents[spotlightAgentIndex % Math.max(1, displayedAgents.length)]?.id || 'mixa_strategist'
   );
+  let isSyncingBalance = $state(false);
+  let syncedBalance = $state(null);
+
+  let activeSyncedBalance = $derived(
+    syncedBalance && (syncedBalance.synced_at || 0) >= (officeBriefing?.balance_synced_at || 0)
+      ? syncedBalance
+      : null
+  );
+
   let totalAsset = $derived.by(() => {
-    if (officeBriefing?.total_asset_idr) return officeBriefing.total_asset_idr;
+    if (typeof activeSyncedBalance?.total_asset_idr === 'number') return activeSyncedBalance.total_asset_idr;
+    if (typeof officeBriefing?.total_asset_idr === 'number') return officeBriefing.total_asset_idr;
+    if (typeof coins[0]?.portfolio_total_asset_idr === 'number') return coins[0].portfolio_total_asset_idr;
     if (!coins || coins.length === 0) return 0;
-    const idr = coins[0].balances?.IDR || 0;
+    const idr = coins[0].balances?._total?.IDR ?? coins[0].balances?.IDR ?? 0;
     let crypto = 0;
     for (const c of coins) {
       const sym = c.symbol.split('/')[0];
-      crypto += (c.balances?.[sym] || 0) * (c.current_price || 0);
+      crypto += (c.balances?._total?.[sym] ?? c.balances?.[sym] ?? 0) * (c.current_price || 0);
     }
     return idr + crypto;
   });
+
+  let idrFreeHud = $derived(
+    activeSyncedBalance?.idr_free ?? officeBriefing?.idr_balance_free ?? coins[0]?.idr_free ?? coins[0]?.balances?.IDR ?? 0
+  );
+  let idrUsedHud = $derived(
+    activeSyncedBalance?.idr_used ?? officeBriefing?.idr_balance_used ?? coins[0]?.idr_used ?? coins[0]?.balances?._used?.IDR ?? 0
+  );
+  let cryptoHud = $derived(
+    activeSyncedBalance?.crypto_value_idr ?? officeBriefing?.crypto_value_idr ?? coins[0]?.portfolio_crypto_value_idr ?? 0
+  );
+
+  async function syncIndodaxBalance() {
+    if (isSyncingBalance) return;
+    isSyncingBalance = true;
+    try {
+      const res = await fetch('/api/balance/sync', { method: 'POST' });
+      if (res.ok) {
+        syncedBalance = await res.json();
+        if (onRefreshBriefing) await onRefreshBriefing();
+      }
+    } catch (e) {
+      console.error('Gagal sinkronisasi saldo Indodax:', e);
+    } finally {
+      isSyncingBalance = false;
+    }
+  }
 
   let globalPnlPct = $derived.by(() => {
     if (typeof officeBriefing?.global_pnl_pct === 'number') return officeBriefing.global_pnl_pct;
@@ -1160,9 +1197,23 @@
       <div class="h-6 w-px bg-white/10"></div>
 
       <div class="flex items-center gap-3 text-xs">
-        <div>
-          <span class="text-on-surface-variant block text-[9px] sm:text-[10px] uppercase">Aset</span>
-          <span class="font-mono font-bold text-white text-[11px] sm:text-xs">Rp {Math.round(totalAsset).toLocaleString('id-ID')}</span>
+        <div
+          class="flex items-center gap-1.5"
+          title={`IDR Bebas: Rp ${Math.round(idrFreeHud).toLocaleString('id-ID')} | IDR Order: Rp ${Math.round(idrUsedHud).toLocaleString('id-ID')} | Kripto: Rp ${Math.round(cryptoHud).toLocaleString('id-ID')}`}
+        >
+          <div>
+            <span class="text-on-surface-variant block text-[9px] sm:text-[10px] uppercase">Aset</span>
+            <span class="font-mono font-bold text-white text-[11px] sm:text-xs">Rp {Math.round(totalAsset).toLocaleString('id-ID')}</span>
+          </div>
+          <button
+            type="button"
+            onclick={syncIndodaxBalance}
+            disabled={isSyncingBalance}
+            title="Sinkronkan Saldo Indodax"
+            class="w-6 h-6 rounded-md bg-white/5 hover:bg-primary/20 border border-white/10 hover:border-primary/40 flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <span class="material-symbols-outlined text-[14px] {isSyncingBalance ? 'animate-spin' : ''}">sync</span>
+          </button>
         </div>
         <div>
           <span class="text-on-surface-variant block text-[9px] sm:text-[10px] uppercase">PnL</span>

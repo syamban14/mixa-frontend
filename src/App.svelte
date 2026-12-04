@@ -207,7 +207,7 @@
         {:else}
           {#key `${activePage}-${activeStates[activeCoinIndex]?.symbol}`}
             {#if activePage === 'dashboard'}
-              <Dashboard coin={activeStates[activeCoinIndex]} coins={activeStates} />
+              <Dashboard coin={activeStates[activeCoinIndex]} coins={activeStates} onRefreshStatus={fetchStatus} />
             {:else if activePage === 'history'}
               <History coin={activeStates[activeCoinIndex]} />
             {:else if activePage === 'management'}

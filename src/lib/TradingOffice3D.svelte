@@ -54,6 +54,8 @@
   let decisionFeedback = $state('');
   let isCuratingAI = $state(false);
   let curateFeedback = $state('');
+  let localOnchainMacro = $state(null);
+  let isRefreshingOnchain = $state(false);
 
   let activeCoin = $derived(coins[activeCoinIndex] || coins[0] || null);
   let recentDecisions = $derived(officeBriefing?.recent_decisions || []);
@@ -62,6 +64,7 @@
   let recentMemories = $derived(officeBriefing?.recent_memories || []);
   let safetyStatus = $derived(officeBriefing?.safety_status || null);
   let latestMeeting = $derived(officeBriefing?.latest_meeting || null);
+  let onchainMacro = $derived(localOnchainMacro || officeBriefing?.onchain_macro || null);
 
   let coreAgents = $derived(
     visibleCoinSpecialists.length > 0 ? AGENTS.filter(a => a.id !== 'execution_trader') : AGENTS
@@ -464,6 +467,23 @@
     }
   }
 
+  async function refreshOnchainRadar(forceRefresh = true) {
+    if (isRefreshingOnchain) return;
+    isRefreshingOnchain = true;
+    try {
+      const symParam = activeCoin?.symbol ? `&symbol=${encodeURIComponent(activeCoin.symbol)}` : '';
+      const res = await fetch(`/api/office/onchain?refresh=${forceRefresh ? 'true' : 'false'}${symParam}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.macro) localOnchainMacro = data.macro;
+      }
+    } catch (err) {
+      console.error('Gagal menyegarkan On-Chain Radar:', err);
+    } finally {
+      isRefreshingOnchain = false;
+    }
+  }
+
   async function runWarRoomCurate() {
     if (isCuratingAI) return;
     isCuratingAI = true;
@@ -545,6 +565,10 @@
         if (d?.initial_balance) initialBalance = d.initial_balance;
       })
       .catch(() => {});
+
+    if (!officeBriefing?.onchain_macro?.fetched_at) {
+      refreshOnchainRadar(false);
+    }
 
     const onKeyDown = e => {
       if (e.key === 'Escape') activeDrawer = null;
@@ -1267,6 +1291,27 @@
         </div>
       {/if}
 
+      <!-- On-Chain Blockchain Radar Strip (Read-Only) -->
+      {#if onchainMacro}
+        <div class="px-3 py-1.5 border-b border-white/10 bg-[#07101f]/80 flex items-center justify-between gap-2 text-[10px] font-mono">
+          <div class="flex flex-wrap items-center gap-2 text-on-surface-variant">
+            <span class="text-tertiary font-bold">ON-CHAIN</span>
+            <span>F&amp;G: <strong class="{onchainMacro.fear_greed_value >= 55 ? 'text-[#4edea3]' : onchainMacro.fear_greed_value <= 35 ? 'text-[#ffb4ab]' : 'text-white'}">{onchainMacro.fear_greed_value}</strong> ({onchainMacro.fear_greed_label})</span>
+            {#if onchainMacro.btc_fastest_fee_sat > 0}
+              <span>• Fee: <strong class="text-white">{onchainMacro.btc_fastest_fee_sat}</strong> sat/vB</span>
+            {/if}
+          </div>
+          <button
+            onclick={() => refreshOnchainRadar(true)}
+            disabled={isRefreshingOnchain}
+            class="text-on-surface-variant hover:text-primary cursor-pointer disabled:opacity-50"
+            title="Segarkan Data On-Chain Blockchain"
+          >
+            <span class="material-symbols-outlined text-[14px] {isRefreshingOnchain ? 'animate-spin' : ''}">refresh</span>
+          </button>
+        </div>
+      {/if}
+
       <!-- Core Agents & Per-Coin Specialists Switcher -->
       <div class="px-3 py-2 border-b border-white/10 space-y-1.5">
         <div class="flex gap-1.5 overflow-x-auto">
@@ -1336,6 +1381,14 @@
               {#if selectedAgentLive.target_buy_reason}
                 <span class="block text-[10px] text-on-surface-variant font-sans mt-0.5">{selectedAgentLive.target_buy_reason}</span>
               {/if}
+            </div>
+          {/if}
+          {#if selectedAgentLive.onchain_sentiment}
+            <div class="text-[10px] font-mono bg-white/5 border border-white/10 rounded-lg px-2.5 py-1 flex items-center justify-between">
+              <span class="text-on-surface-variant">On-Chain DEX:</span>
+              <span class="font-bold {selectedAgentLive.onchain_sentiment === 'BULLISH' ? 'text-[#4edea3]' : selectedAgentLive.onchain_sentiment === 'BEARISH' ? 'text-[#ffb4ab]' : 'text-tertiary'}">
+                {selectedAgentLive.onchain_sentiment}{selectedAgentLive.dex_buy_sell_ratio_1h > 0 ? ` (B/S ${Number(selectedAgentLive.dex_buy_sell_ratio_1h).toFixed(2)}x)` : ''}
+              </span>
             </div>
           {/if}
           {#if selectedAgentLive.latest_lesson}

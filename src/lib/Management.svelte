@@ -361,7 +361,15 @@
             </div>
           </div>
           <div class="flex flex-col items-end gap-2">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap justify-end items-center gap-1">
+              {#if coin.ai_onchain_sentiment}
+                <span
+                  title={coin.ai_onchain_summary || ''}
+                  class="text-[9px] font-mono px-1.5 py-0.5 rounded border font-bold {coin.ai_onchain_sentiment === 'BULLISH' ? 'bg-[#4edea3]/15 text-[#4edea3] border-[#4edea3]/30' : coin.ai_onchain_sentiment === 'BEARISH' ? 'bg-[#ffb4ab]/15 text-[#ffb4ab] border-[#ffb4ab]/30' : 'bg-tertiary/15 text-tertiary border-tertiary/30'}"
+                >
+                  DEX: {coin.ai_onchain_sentiment}{coin.ai_dex_ratio_1h > 0 ? ` ${Number(coin.ai_dex_ratio_1h).toFixed(2)}x` : ''}
+                </span>
+              {/if}
               {#if coin.ai_auto_configured}
                 <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 font-bold">AI AUTO</span>
               {/if}

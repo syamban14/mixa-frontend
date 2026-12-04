@@ -405,9 +405,11 @@
               {coin.ai_target_buy_price > 0 ? `Rp ${Math.round(coin.ai_target_buy_price).toLocaleString('id-ID')}` : 'Menunggu AI'}
             </span>
           </div>
-          <div>
+          <div title={coin.ai_allocation_reason || ''}>
             <span class="text-on-surface-variant block text-[9px] uppercase">Modal / TP / SL</span>
-            <span class="text-on-surface">Rp {Math.round(coin.buy_amount || 20000).toLocaleString('id-ID')} ({coin.take_profit_pct || 5}%/{coin.stop_loss_pct || 3}%)</span>
+            <span class="text-on-surface">
+              Rp {Math.round(coin.buy_amount || 20000).toLocaleString('id-ID')}{coin.ai_allocation_pct > 0 ? ` (${coin.ai_allocation_pct}%)` : ''} ({coin.take_profit_pct || 5}%/{coin.stop_loss_pct || 3}%)
+            </span>
           </div>
         </div>
 

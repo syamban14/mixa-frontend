@@ -185,6 +185,7 @@
   });
 
   let recommendations = $derived(officeBriefing?.recommendations || []);
+  let btcRegime = $derived(officeBriefing?.btc_regime || officeBriefing?.safety_status?.btc_regime || null);
 
   // Three.js mutable refs
   let sceneRef = null;
@@ -1342,14 +1343,30 @@
         </div>
       {/if}
 
-      <!-- On-Chain Blockchain Radar Strip (Read-Only) -->
-      {#if onchainMacro}
+      <!-- On-Chain Blockchain & BTC Regime Strip (Read-Only) -->
+      {#if onchainMacro || btcRegime}
         <div class="px-3 py-1.5 border-b border-white/10 bg-[#07101f]/80 flex items-center justify-between gap-2 text-[10px] font-mono">
           <div class="flex flex-wrap items-center gap-2 text-on-surface-variant">
-            <span class="text-tertiary font-bold">ON-CHAIN</span>
-            <span>F&amp;G: <strong class="{onchainMacro.fear_greed_value >= 55 ? 'text-[#4edea3]' : onchainMacro.fear_greed_value <= 35 ? 'text-[#ffb4ab]' : 'text-white'}">{onchainMacro.fear_greed_value}</strong> ({onchainMacro.fear_greed_label})</span>
-            {#if onchainMacro.btc_fastest_fee_sat > 0}
-              <span>• Fee: <strong class="text-white">{onchainMacro.btc_fastest_fee_sat}</strong> sat/vB</span>
+            {#if onchainMacro}
+              <span class="text-tertiary font-bold">ON-CHAIN</span>
+              <span>F&amp;G: <strong class="{onchainMacro.fear_greed_value >= 55 ? 'text-[#4edea3]' : onchainMacro.fear_greed_value <= 35 ? 'text-[#ffb4ab]' : 'text-white'}">{onchainMacro.fear_greed_value}</strong> ({onchainMacro.fear_greed_label})</span>
+              {#if onchainMacro.btc_fastest_fee_sat > 0}
+                <span>• Fee: <strong class="text-white">{onchainMacro.btc_fastest_fee_sat}</strong> sat/vB</span>
+              {/if}
+            {/if}
+            {#if btcRegime && btcRegime.regime && btcRegime.regime !== 'UNKNOWN'}
+              <span
+                title={btcRegime.summary}
+                class="px-1.5 py-0.5 rounded font-bold border {btcRegime.regime === 'DUMP'
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : btcRegime.regime === 'CAUTION'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                    : btcRegime.regime === 'PUMP'
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                      : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'}"
+              >
+                BTC: {btcRegime.regime}{btcRegime.block_altcoin_buy ? ' · ALT BLOCK' : ''}
+              </span>
             {/if}
           </div>
           <button

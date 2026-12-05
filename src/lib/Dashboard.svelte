@@ -10,6 +10,56 @@
   let initialBalance = $state(0);
   let isSyncingBalance = $state(false);
   let syncedOverride = $state(null);
+  let openOrders = $state([]);
+  let isLoadingOrders = $state(false);
+  let cancellingOrderId = $state('');
+  let orderFeedback = $state('');
+
+  async function fetchOpenOrders(force = false) {
+    if (isLoadingOrders) return;
+    isLoadingOrders = true;
+    try {
+      const res = await fetch(`/api/orders/open?refresh=${force ? 'true' : 'false'}`);
+      if (res.ok) {
+        const data = await res.json();
+        openOrders = Array.isArray(data.orders) ? data.orders : [];
+      }
+    } catch (e) {
+      console.error('Gagal mengambil open orders Indodax:', e);
+    } finally {
+      isLoadingOrders = false;
+    }
+  }
+
+  async function cancelOpenOrder(order) {
+    if (!order || cancellingOrderId) return;
+    cancellingOrderId = order.order_id;
+    orderFeedback = '';
+    try {
+      const res = await fetch('/api/orders/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order_id: order.order_id,
+          symbol: order.symbol,
+          side: order.side,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        openOrders = Array.isArray(data.orders) ? data.orders : [];
+        if (data.balance) syncedOverride = data.balance;
+        orderFeedback = data.message || 'Order berhasil dibatalkan.';
+        await onRefreshStatus();
+      } else {
+        orderFeedback = data.detail || 'Gagal membatalkan order.';
+      }
+    } catch (e) {
+      orderFeedback = 'Koneksi gagal saat membatalkan order.';
+    } finally {
+      cancellingOrderId = '';
+    }
+  }
 
   async function syncBalance() {
     if (isSyncingBalance) return;
@@ -20,6 +70,7 @@
         syncedOverride = await res.json();
         await onRefreshStatus();
       }
+      await fetchOpenOrders(true);
     } catch (e) {
       console.error('Gagal sinkronisasi saldo Indodax:', e);
     } finally {
@@ -94,6 +145,7 @@
   );
 
   onMount(async () => {
+    fetchOpenOrders(false);
     try {
       const res = await fetch('/api/config');
       if (res.ok) {
@@ -372,4 +424,78 @@
       </div>
     </div>
   </div>
+</div>
+
+<!-- Live Open Orders Indodax Panel -->
+<div class="mt-4 glass rounded-xl p-5 border border-white/10">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div class="flex items-center gap-2">
+      <span class="material-symbols-outlined text-tertiary text-[20px]">receipt_long</span>
+      <h3 class="text-headline-sm">Live Open Orders Indodax</h3>
+      <span class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold {openOrders.length > 0 ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30' : 'bg-white/5 text-on-surface-variant'}">
+        {openOrders.length} Aktif
+      </span>
+    </div>
+    <button
+      type="button"
+      onclick={() => fetchOpenOrders(true)}
+      disabled={isLoadingOrders}
+      class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-primary/20 border border-white/10 hover:border-primary/40 text-xs font-bold text-on-surface-variant hover:text-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+    >
+      <span class="material-symbols-outlined text-[15px] {isLoadingOrders ? 'animate-spin' : ''}">refresh</span>
+      Segarkan Orders
+    </button>
+  </div>
+
+  {#if orderFeedback}
+    <p class="mb-3 text-xs font-mono text-primary bg-primary/10 border border-primary/25 rounded-lg px-3 py-2">{orderFeedback}</p>
+  {/if}
+
+  {#if openOrders.length === 0}
+    <p class="text-xs text-on-surface-variant font-mono">
+      {isLoadingOrders ? 'Memeriksa daftar open orders di Indodax...' : 'Tidak ada Limit Order BUY/SELL yang sedang mengantre di Indodax.'}
+    </p>
+  {:else}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse text-xs">
+        <thead>
+          <tr class="border-b border-white/10 text-[10px] font-mono uppercase text-on-surface-variant">
+            <th class="py-2 pr-3">Sisi</th>
+            <th class="py-2 pr-3">Pair</th>
+            <th class="py-2 pr-3">Harga Limit</th>
+            <th class="py-2 pr-3">Sisa Nominal</th>
+            <th class="py-2 pr-3">Umur / Auto-Cancel</th>
+            <th class="py-2 text-right">Aksi</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-white/5 font-mono">
+          {#each openOrders as ord}
+            <tr>
+              <td class="py-2.5 pr-3">
+                <span class="px-2 py-0.5 rounded font-bold text-[10px] {ord.side === 'BUY' ? 'bg-primary/20 text-primary' : 'bg-secondary/20 text-secondary'}">
+                  {ord.side}
+                </span>
+              </td>
+              <td class="py-2.5 pr-3 font-bold text-on-surface">{ord.symbol}</td>
+              <td class="py-2.5 pr-3">Rp {Number(ord.price || 0).toLocaleString('id-ID')}</td>
+              <td class="py-2.5 pr-3 text-tertiary">Rp {Math.round(ord.remaining_idr || ord.total_idr || 0).toLocaleString('id-ID')}</td>
+              <td class="py-2.5 pr-3 text-on-surface-variant">
+                {ord.age_minutes}m / {ord.auto_cancel_limit_min}m
+              </td>
+              <td class="py-2.5 text-right">
+                <button
+                  type="button"
+                  onclick={() => cancelOpenOrder(ord)}
+                  disabled={cancellingOrderId === ord.order_id}
+                  class="px-2.5 py-1 rounded-lg bg-error/15 hover:bg-error/30 border border-error/30 text-error text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {cancellingOrderId === ord.order_id ? 'Membatalkan...' : 'Batalkan'}
+                </button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
 </div>

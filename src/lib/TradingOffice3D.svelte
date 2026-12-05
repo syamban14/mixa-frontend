@@ -45,6 +45,10 @@
   let labelEls = {};
   let initialBalance = $state(0);
   let isAdmin = $state(false);
+  let localOpenOrders = $state(null);
+  let isRefreshingOrders = $state(false);
+  let cancellingOrderId = $state('');
+  let orderFeedback = $state('');
 
   // Ask Agent state
   let questionInput = $state('');
@@ -186,6 +190,7 @@
 
   let recommendations = $derived(officeBriefing?.recommendations || []);
   let btcRegime = $derived(officeBriefing?.btc_regime || officeBriefing?.safety_status?.btc_regime || null);
+  let openOrders = $derived(localOpenOrders !== null ? localOpenOrders : (officeBriefing?.open_orders || []));
 
   // Three.js mutable refs
   let sceneRef = null;
@@ -519,6 +524,60 @@
       console.error('Gagal menyegarkan On-Chain Radar:', err);
     } finally {
       isRefreshingOnchain = false;
+    }
+  }
+
+  async function refreshOpenOrders() {
+    if (isRefreshingOrders) return;
+    isRefreshingOrders = true;
+    orderFeedback = '';
+    try {
+      const res = await fetch('/api/orders/open?refresh=true');
+      if (res.ok) {
+        const data = await res.json();
+        localOpenOrders = Array.isArray(data.orders) ? data.orders : [];
+        if (onRefreshBriefing) {
+          await onRefreshBriefing();
+          localOpenOrders = null;
+        }
+      }
+    } catch (err) {
+      console.error('Gagal menyegarkan open orders:', err);
+    } finally {
+      isRefreshingOrders = false;
+    }
+  }
+
+  async function cancelOfficeOrder(order) {
+    if (!order || cancellingOrderId) return;
+    cancellingOrderId = order.order_id;
+    orderFeedback = '';
+    try {
+      const res = await fetch('/api/orders/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order_id: order.order_id,
+          symbol: order.symbol,
+          side: order.side,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        localOpenOrders = Array.isArray(data.orders) ? data.orders : [];
+        if (data.balance) syncedBalance = data.balance;
+        orderFeedback = data.message || 'Order dibatalkan.';
+        if (onRefreshBriefing) {
+          await onRefreshBriefing();
+          localOpenOrders = null;
+        }
+      } else {
+        orderFeedback = data.detail || 'Gagal membatalkan order.';
+      }
+    } catch (err) {
+      orderFeedback = 'Koneksi gagal saat membatalkan order.';
+    } finally {
+      cancellingOrderId = '';
     }
   }
 
@@ -1494,6 +1553,55 @@
             </div>
           {:else}
             <p class="text-[11px] text-on-surface-variant">Klik "Rapat Riset AI" untuk kurasi koin & parameter Bot Management otomatis.</p>
+          {/if}
+        </div>
+
+        <!-- Live Open Orders Indodax -->
+        <div class="bg-surface-container/70 rounded-xl p-3 border border-white/10 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h4 class="text-[11px] font-black uppercase tracking-wider text-tertiary flex items-center gap-1">
+              <span class="material-symbols-outlined text-[14px]">receipt_long</span>
+              Live Open Orders ({openOrders.length})
+            </h4>
+            <button
+              type="button"
+              onclick={refreshOpenOrders}
+              disabled={isRefreshingOrders}
+              title="Segarkan Open Orders Indodax"
+              class="text-on-surface-variant hover:text-primary cursor-pointer disabled:opacity-50"
+            >
+              <span class="material-symbols-outlined text-[14px] {isRefreshingOrders ? 'animate-spin' : ''}">refresh</span>
+            </button>
+          </div>
+          {#if orderFeedback}
+            <p class="text-[10px] font-mono text-primary">{orderFeedback}</p>
+          {/if}
+          {#if openOrders.length === 0}
+            <p class="text-[10px] font-mono text-on-surface-variant">Standby: tidak ada Limit Order menggantung di Indodax.</p>
+          {:else}
+            <div class="space-y-1.5">
+              {#each openOrders as ord}
+                <div class="p-2 rounded-lg bg-black/30 border border-white/10 flex items-center justify-between gap-2 text-[10px] font-mono">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="px-1.5 py-0.5 rounded font-bold {ord.side === 'BUY' ? 'bg-primary/20 text-primary' : 'bg-secondary/20 text-secondary'}">{ord.side}</span>
+                      <span class="font-bold text-white truncate">{ord.symbol}</span>
+                    </div>
+                    <div class="text-on-surface-variant mt-0.5">
+                      Rp {Number(ord.price || 0).toLocaleString('id-ID')} • Sisa Rp {Math.round(ord.remaining_idr || ord.total_idr || 0).toLocaleString('id-ID')} ({ord.age_minutes}m/{ord.auto_cancel_limit_min}m)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onclick={() => cancelOfficeOrder(ord)}
+                    disabled={cancellingOrderId === ord.order_id}
+                    class="px-2 py-1 rounded bg-error/20 hover:bg-error/35 text-error font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {cancellingOrderId === ord.order_id ? '...' : 'Batal'}
+                  </button>
+                </div>
+              {/each}
+            </div>
           {/if}
         </div>
 

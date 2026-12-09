@@ -13,6 +13,9 @@
   let hasServerDefaultAiKey = $state(false);
   let isTestingAI = $state(false);
   let aiTestResult = $state(null);
+  let isFetchingModels = $state(false);
+  let fetchedModels = $state([]);
+  let fetchModelsError = $state('');
 
   let initialBalance = $state(0);
   let telegramToken = $state('');
@@ -81,12 +84,16 @@
     aiBaseUrl = preset.baseUrl;
     geminiModel = preset.model;
     aiTestResult = null;
+    fetchedModels = [];
+    fetchModelsError = '';
   }
 
   function selectProvider(nextProvider) {
     if (aiProvider === nextProvider) return;
     aiProvider = nextProvider;
     aiTestResult = null;
+    fetchedModels = [];
+    fetchModelsError = '';
     if (nextProvider === 'google' && !geminiModel.includes('gemini')) {
       geminiModel = 'gemini-2.5-flash';
     } else if (nextProvider === 'openai_compatible' && !aiBaseUrl) {
@@ -198,6 +205,40 @@
       };
     } finally {
       isTestingAI = false;
+    }
+  }
+
+  async function fetchEndpointModels() {
+    isFetchingModels = true;
+    fetchModelsError = '';
+    fetchedModels = [];
+    try {
+      const res = await fetch('/api/config/ai_models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ai_provider: aiProvider,
+          ai_base_url: aiBaseUrl,
+          ai_api_key: aiApiKey
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        const models = Array.isArray(data.models) ? data.models : [];
+        fetchedModels = models;
+        if (models.length === 0) {
+          fetchModelsError = 'Endpoint /models merespons sukses, namun tidak mengembalikan daftar model.';
+        } else if (!geminiModel || !models.includes(geminiModel)) {
+          geminiModel = models[0];
+          aiTestResult = null;
+        }
+      } else {
+        fetchModelsError = data.detail || data.error || 'Gagal mengambil daftar model dari endpoint.';
+      }
+    } catch (e) {
+      fetchModelsError = 'Gagal menghubungi server backend untuk mengecek daftar model.';
+    } finally {
+      isFetchingModels = false;
     }
   }
 
@@ -365,6 +406,21 @@
 
               <button
                 type="button"
+                onclick={fetchEndpointModels}
+                disabled={isFetchingModels}
+                class="bg-white/5 text-on-surface border border-white/15 px-4 py-3 rounded-lg font-bold hover:bg-white/10 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {#if isFetchingModels}
+                  <span class="material-symbols-outlined animate-spin text-base">refresh</span>
+                  Mengecek...
+                {:else}
+                  <span class="material-symbols-outlined text-base">manage_search</span>
+                  Cek Model
+                {/if}
+              </button>
+
+              <button
+                type="button"
                 onclick={testAIConnection}
                 disabled={isTestingAI}
                 class="bg-white/5 text-on-surface border border-white/15 px-4 py-3 rounded-lg font-bold hover:bg-white/10 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
@@ -394,6 +450,31 @@
               </button>
             </div>
           </div>
+
+          {#if fetchModelsError}
+            <div class="rounded-lg p-3 border text-xs font-mono bg-[#ffb4ab]/10 border-[#ffb4ab]/30 text-[#ffb4ab]">
+              {fetchModelsError}
+            </div>
+          {/if}
+
+          {#if fetchedModels.length > 0}
+            <div class="rounded-lg p-3 border border-primary/25 bg-primary/5 space-y-2">
+              <div class="text-xs font-mono text-primary">
+                Model Tersedia dari Endpoint ({fetchedModels.length}) — klik untuk memilih:
+              </div>
+              <div class="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                {#each fetchedModels as m}
+                  <button
+                    type="button"
+                    onclick={() => { geminiModel = m; aiTestResult = null; }}
+                    class="px-2.5 py-1 rounded-full border text-xs font-mono transition-colors {geminiModel === m ? 'bg-primary/20 border-primary text-primary' : 'bg-background/70 border-white/10 text-on-surface-variant hover:border-white/30 hover:text-on-surface'}"
+                  >
+                    {m}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if aiTestResult}
             <div class="rounded-lg p-3 border text-xs font-mono {aiTestResult.ok ? 'bg-[#4edea3]/10 border-[#4edea3]/30 text-[#4edea3]' : 'bg-[#ffb4ab]/10 border-[#ffb4ab]/30 text-[#ffb4ab]'}">

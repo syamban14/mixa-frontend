@@ -56,6 +56,7 @@
   let askResult = $state(null);
   let resolvingId = $state('');
   let decisionFeedback = $state('');
+  let decisionFeedbackIsError = $state(false);
   let isCuratingAI = $state(false);
   let curateFeedback = $state('');
   let localOnchainMacro = $state(null);
@@ -609,13 +610,15 @@
   }
 
   async function resolveRecommendation(rec, approve) {
-    resolvingId = rec.id;
+    resolvingId = rec.id || `${rec.symbol}-${rec.action_type}`;
     decisionFeedback = '';
+    decisionFeedbackIsError = false;
     try {
       const res = await fetch('/api/office/decision', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          rec_id: rec.id || null,
           symbol: rec.symbol,
           action_type: rec.action_type,
           role: rec.role,
@@ -624,12 +627,17 @@
           params: rec.params || {},
         }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
+        decisionFeedbackIsError = false;
         decisionFeedback = data.message || (approve ? 'Keputusan diterapkan.' : 'Usulan diabaikan.');
-        if (onRefreshBriefing) await onRefreshBriefing(data.snapshot);
+        if (onRefreshBriefing && data.snapshot) await onRefreshBriefing(data.snapshot);
+      } else {
+        decisionFeedbackIsError = true;
+        decisionFeedback = data.detail || `Gagal memproses keputusan (HTTP ${res.status}).`;
       }
     } catch (err) {
+      decisionFeedbackIsError = true;
       decisionFeedback = 'Gagal mengirim keputusan ke server.';
     } finally {
       resolvingId = '';
@@ -1615,7 +1623,7 @@
           </div>
 
           {#if decisionFeedback}
-            <div class="mb-2 p-2.5 rounded-lg bg-primary/15 border border-primary/30 text-primary text-xs">
+            <div class="mb-2 p-2.5 rounded-lg border text-xs {decisionFeedbackIsError ? 'bg-[#ffb4ab]/15 border-[#ffb4ab]/35 text-[#ffb4ab]' : 'bg-primary/15 border-primary/30 text-primary'}">
               {decisionFeedback}
             </div>
           {/if}
@@ -1626,7 +1634,7 @@
             </div>
           {:else}
             <div class="space-y-2.5">
-              {#each recommendations as rec}
+              {#each recommendations as rec, idx (rec.id || `${rec.symbol}-${rec.action_type}-${idx}`)}
                 <div class="p-3 rounded-xl bg-surface-container/90 border border-white/10 space-y-2">
                   <div class="flex items-center justify-between gap-2">
                     <span class="text-[10px] font-mono font-bold text-amber-300 uppercase">{rec.role} • {rec.symbol}</span>
@@ -1635,14 +1643,14 @@
                   <p class="text-[11px] text-on-surface-variant leading-snug">{rec.summary}</p>
                   <div class="flex gap-2 pt-1">
                     <button
-                      disabled={resolvingId === rec.id}
+                      disabled={resolvingId === (rec.id || `${rec.symbol}-${rec.action_type}`)}
                       onclick={() => resolveRecommendation(rec, true)}
                       class="flex-1 bg-primary text-on-primary text-[11px] font-bold py-1.5 rounded-lg hover:bg-primary/90 cursor-pointer disabled:opacity-50"
                     >
                       Setujui & Terapkan
                     </button>
                     <button
-                      disabled={resolvingId === rec.id}
+                      disabled={resolvingId === (rec.id || `${rec.symbol}-${rec.action_type}`)}
                       onclick={() => resolveRecommendation(rec, false)}
                       class="px-3 bg-white/5 text-on-surface-variant text-[11px] font-bold py-1.5 rounded-lg hover:bg-white/10 cursor-pointer disabled:opacity-50"
                     >

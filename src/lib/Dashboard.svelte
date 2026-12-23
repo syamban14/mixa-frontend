@@ -84,9 +84,20 @@
       : null
   );
 
+  // Saldo Koin Spesifik
+  let specificCoinBalance = $derived.by(() => {
+    if (!coin || !coin.balances) return 0;
+    const koin_utama = coin.symbol.split('/')[0];
+    return coin.balances?._total?.[koin_utama] ?? coin.balances[koin_utama] ?? 0;
+  });
+
+  let hasActivePosition = $derived(
+    specificCoinBalance > 0 && coin?.entry_price > 0
+  );
+
   // P&L per Koin
   let pnlPct = $derived(
-    coin?.entry_price > 0
+    hasActivePosition
       ? ((coin.current_price - coin.entry_price) / coin.entry_price) * 100
       : 0
   );
@@ -117,13 +128,6 @@
     totalAsset - initialBalance
   );
 
-  // Saldo Koin Spesifik
-  let specificCoinBalance = $derived.by(() => {
-    if (!coin || !coin.balances) return 0;
-    const koin_utama = coin.symbol.split('/')[0];
-    return coin.balances?._total?.[koin_utama] ?? coin.balances[koin_utama] ?? 0;
-  });
-
   // Saldo IDR bebas & tertahan di open order
   let idrBalance = $derived.by(() => {
     if (typeof activeOverride?.idr_free === 'number') return activeOverride.idr_free;
@@ -139,8 +143,8 @@
   });
 
   let coinPnlIdr = $derived(
-    coin?.entry_price > 0 && specificCoinBalance > 0
-      ? (specificCoinBalance * coin.entry_price) * (pnlPct / 100)
+    hasActivePosition
+      ? specificCoinBalance * (coin.current_price - coin.entry_price)
       : 0
   );
 
@@ -283,7 +287,7 @@
           <div>
             <span class="text-on-surface-variant block mb-1">Harga Beli (Entry)</span>
             <span class="font-bold text-tertiary">
-              {specificCoinBalance > 0 && coin.entry_price > 0 ? 'Rp ' + coin.entry_price.toLocaleString('id-ID') : '-'}
+              {hasActivePosition ? 'Rp ' + coin.entry_price.toLocaleString('id-ID') : '-'}
             </span>
           </div>
           <div>
@@ -321,7 +325,7 @@
           <div class="flex items-center justify-between">
             <span class="text-on-surface-variant text-[12px]">{coin.symbol.split('/')[0]} P&L</span>
             <div class="flex items-center gap-2">
-              {#if coin.entry_price > 0}
+              {#if hasActivePosition}
                 {#if pnlPct >= 0}
                   <span class="text-[12px] font-bold text-primary">
                     +Rp {coinPnlIdr.toLocaleString('id-ID')}
@@ -418,7 +422,7 @@
         <div class="p-3 bg-surface-container rounded-lg border border-white/5">
           <p class="text-[10px] text-on-surface-variant uppercase mb-1">Harga Entry</p>
           <p class="text-data-numeric">
-            {coin.entry_price > 0 ? 'Rp ' + coin.entry_price.toLocaleString('id-ID') : 'Standby'}
+            {hasActivePosition ? 'Rp ' + coin.entry_price.toLocaleString('id-ID') : 'Standby'}
           </p>
         </div>
       </div>

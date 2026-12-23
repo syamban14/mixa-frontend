@@ -39,6 +39,8 @@
   let formStrategy = $state('MA Crossover');
   let formIsActive = $state(true);
   let formEntryPrice = $state(0.0);
+  let initialFormEntryPrice = $state(0.0);
+  let entryPriceTouched = $state(false);
   let formUseTrailingStop = $state(false);
   let formTrailingStopPct = $state(2.0);
   let formUseDynamicRoi = $state(false);
@@ -180,6 +182,8 @@
     formStrategy = coin.strategy || 'MA Crossover';
     formIsActive = coin.is_active !== undefined ? coin.is_active : true;
     formEntryPrice = coin.entry_price || 0.0;
+    initialFormEntryPrice = Number(coin.entry_price || 0.0);
+    entryPriceTouched = false;
     formUseTrailingStop = coin.use_trailing_stop || false;
     formTrailingStopPct = coin.trailing_stop_pct || 2.0;
     formUseDynamicRoi = coin.use_dynamic_roi || false;
@@ -199,31 +203,46 @@
   async function saveSettings() {
     if (!selectedCoin) return;
     try {
+      const payload = {
+        take_profit_pct: formTp,
+        stop_loss_pct: formSl,
+        strategy: formStrategy,
+        buy_amount: formBuyAmount,
+        is_active: formIsActive,
+        use_trailing_stop: formUseTrailingStop,
+        trailing_stop_pct: formTrailingStopPct,
+        use_dynamic_roi: formUseDynamicRoi,
+        dynamic_roi_config: formDynamicRoiConfig,
+        use_dca: formUseDca,
+        dca_max_orders: formDcaMaxOrders,
+        dca_step_pct: formDcaStepPct,
+        dca_volume_scale: formDcaVolumeScale,
+        use_macro_trend: formUseMacroTrend,
+        use_trailing_buy: formUseTrailingBuy,
+        trailing_buy_pct: formTrailingBuyPct,
+        use_whale_radar: formUseWhaleRadar,
+        use_autotune: formUseAutotune
+      };
+
+      let updatedEntryPrice = null;
+      if (entryPriceTouched) {
+        const isBlank = formEntryPrice === '' || formEntryPrice === null || formEntryPrice === undefined;
+        const parsedEntry = isBlank ? 0 : Number(formEntryPrice);
+        if (!Number.isFinite(parsedEntry) || parsedEntry < 0) {
+          alert("Harga Beli Manual harus berupa angka >= 0 (kosongkan atau isi 0 untuk otomatis dari bot).");
+          return;
+        }
+        if (parsedEntry !== initialFormEntryPrice) {
+          payload.entry_price = parsedEntry;
+          updatedEntryPrice = parsedEntry;
+        }
+      }
+
       const symbolPath = selectedCoin.symbol.replace('/', '%2F');
       const res = await fetch(`/api/bot-config/${symbolPath}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          take_profit_pct: formTp,
-          stop_loss_pct: formSl,
-          strategy: formStrategy,
-          buy_amount: formBuyAmount,
-          is_active: formIsActive,
-          entry_price: formEntryPrice,
-          use_trailing_stop: formUseTrailingStop,
-          trailing_stop_pct: formTrailingStopPct,
-          use_dynamic_roi: formUseDynamicRoi,
-          dynamic_roi_config: formDynamicRoiConfig,
-          use_dca: formUseDca,
-          dca_max_orders: formDcaMaxOrders,
-          dca_step_pct: formDcaStepPct,
-          dca_volume_scale: formDcaVolumeScale,
-          use_macro_trend: formUseMacroTrend,
-          use_trailing_buy: formUseTrailingBuy,
-          trailing_buy_pct: formTrailingBuyPct,
-          use_whale_radar: formUseWhaleRadar,
-          use_autotune: formUseAutotune
-        })
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
         selectedCoin.take_profit_pct = formTp;
@@ -231,7 +250,9 @@
         selectedCoin.strategy = formStrategy;
         selectedCoin.buy_amount = formBuyAmount;
         selectedCoin.is_active = formIsActive;
-        selectedCoin.entry_price = formEntryPrice;
+        if (updatedEntryPrice !== null) {
+          selectedCoin.entry_price = updatedEntryPrice;
+        }
         selectedCoin.use_trailing_stop = formUseTrailingStop;
         selectedCoin.trailing_stop_pct = formTrailingStopPct;
         selectedCoin.use_dynamic_roi = formUseDynamicRoi;
@@ -526,7 +547,7 @@
 
       <div class="{formUseAutotune ? 'opacity-50 pointer-events-none' : ''}">
         <label class="block text-body-md font-bold text-on-surface-variant mb-2">Harga Beli Manual (Rp)</label>
-        <input type="number" bind:value={formEntryPrice} class="w-full bg-surface-container border border-white/10 rounded-xl px-5 py-4 text-lg text-on-surface focus:outline-none focus:border-primary font-mono text-data-numeric">
+        <input type="number" min="0" step="any" bind:value={formEntryPrice} oninput={() => entryPriceTouched = true} class="w-full bg-surface-container border border-white/10 rounded-xl px-5 py-4 text-lg text-on-surface focus:outline-none focus:border-primary font-mono text-data-numeric">
         <p class="text-[10px] text-on-surface-variant mt-1">Kosongkan/0 jika ingin otomatis dari bot.</p>
       </div>
 

@@ -1,28 +1,95 @@
 <script>
-  import { onMount } from 'svelte';
   let { coin } = $props();
 
   let history = $state([]);
   let loading = $state(true);
   let filterType = $state('All');
 
+  let showManualForm = $state(false);
+  let manualNominal = $state('');
+  let manualPrice = $state('');
+  let isSavingManual = $state(false);
+  let manualFeedback = $state('');
+  let manualFeedbackIsError = $state(false);
+
   let filteredHistory = $derived(
     filterType === 'All'
       ? history
-      : history.filter(h => h.action === filterType.toUpperCase())
+      : history.filter(h => (h.action || '').toUpperCase().startsWith(filterType.toUpperCase()))
   );
 
-  onMount(async () => {
+  async function loadHistory(sym) {
+    if (!sym) {
+      history = [];
+      loading = false;
+      return;
+    }
+    loading = true;
     try {
-      const symbolPath = coin.symbol.replace('/', '%2F');
+      const symbolPath = sym.replace('/', '%2F');
       const response = await fetch(`/api/history/${symbolPath}`);
-      history = await response.json();
+      if (response.ok) {
+        history = await response.json();
+      } else {
+        history = [];
+      }
     } catch (e) {
       console.error('Gagal memuat riwayat:', e);
+      history = [];
     } finally {
       loading = false;
     }
+  }
+
+  $effect(() => {
+    const sym = coin?.symbol;
+    manualFeedback = '';
+    manualFeedbackIsError = false;
+    loadHistory(sym);
   });
+
+  async function submitManualSell(e) {
+    e.preventDefault();
+    const nom = Number(String(manualNominal).replace(/[^0-9.]/g, ''));
+    const pr = manualPrice !== '' ? Number(String(manualPrice).replace(/[^0-9.]/g, '')) : null;
+    if (!Number.isFinite(nom) || nom <= 0) {
+      manualFeedbackIsError = true;
+      manualFeedback = 'Masukkan nominal IDR yang valid (> 0).';
+      return;
+    }
+    isSavingManual = true;
+    manualFeedback = '';
+    manualFeedbackIsError = false;
+    try {
+      const res = await fetch('/api/history/manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: coin.symbol,
+          action: 'SELL',
+          nominal_idr: nom,
+          price: pr && Number.isFinite(pr) && pr > 0 ? pr : null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        manualFeedbackIsError = false;
+        manualFeedback = data.message || 'Penjualan manual berhasil disinkronkan.';
+        manualNominal = '';
+        manualPrice = '';
+        showManualForm = false;
+        await loadHistory(coin.symbol);
+      } else {
+        manualFeedbackIsError = true;
+        manualFeedback = data.detail || `Gagal menyimpan transaksi manual (HTTP ${res.status}).`;
+      }
+    } catch (err) {
+      manualFeedbackIsError = true;
+      manualFeedback = 'Gagal menghubungi server backend.';
+    } finally {
+      isSavingManual = false;
+    }
+  }
 </script>
 
 <div class="space-y-4">
@@ -31,7 +98,66 @@
       <h2 class="text-headline-md text-on-surface">Transaction History</h2>
       <p class="text-on-surface-variant text-body-sm mt-1">Review all automated execution logs for {coin.symbol}.</p>
     </div>
+    <button
+      type="button"
+      onclick={() => { showManualForm = !showManualForm; manualFeedback = ''; }}
+      class="px-4 py-2 rounded-lg text-xs font-bold border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 transition-colors flex items-center gap-1.5"
+    >
+      <span class="material-symbols-outlined text-[16px]">edit_note</span>
+      {showManualForm ? 'Tutup Form' : 'Catat / Sesuaikan Jual Manual'}
+    </button>
   </div>
+
+  {#if manualFeedback}
+    <div class="p-3 rounded-xl border text-xs font-mono {manualFeedbackIsError ? 'bg-[#ffb4ab]/10 border-[#ffb4ab]/30 text-[#ffb4ab]' : 'bg-primary/10 border-primary/30 text-primary'}">
+      {manualFeedback}
+    </div>
+  {/if}
+
+  {#if showManualForm}
+    <form onsubmit={submitManualSell} class="glass p-4 rounded-xl border border-primary/25 space-y-3">
+      <div class="text-xs font-bold text-on-surface uppercase tracking-wider">
+        Sesuaikan Penjualan Manual Indodax ({coin.symbol})
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <div>
+          <label for="manual-nominal" class="block text-[10px] uppercase tracking-wider text-on-surface-variant font-bold mb-1">Nominal Diterima (IDR)</label>
+          <input
+            id="manual-nominal"
+            type="number"
+            min="1"
+            step="any"
+            required
+            bind:value={manualNominal}
+            placeholder="Misal: 40439"
+            class="w-full bg-background border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface font-mono focus:outline-none focus:border-primary"
+          />
+        </div>
+        <div>
+          <label for="manual-price" class="block text-[10px] uppercase tracking-wider text-on-surface-variant font-bold mb-1">Harga Eksekusi (IDR, opsional)</label>
+          <input
+            id="manual-price"
+            type="number"
+            min="0"
+            step="any"
+            bind:value={manualPrice}
+            placeholder="Kosong = harga pasar saat ini"
+            class="w-full bg-background border border-white/10 rounded-lg px-3 py-2 text-sm text-on-surface font-mono focus:outline-none focus:border-primary"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={isSavingManual}
+          class="bg-primary text-on-primary px-4 py-2 rounded-lg text-xs font-bold hover:bg-primary/90 transition-colors disabled:opacity-50"
+        >
+          {isSavingManual ? 'Menyimpan...' : 'Simpan & Sinkronkan'}
+        </button>
+      </div>
+      <p class="text-[11px] text-on-surface-variant">
+        Jika riwayat jual manual sudah terdeteksi otomatis dalam 24 jam terakhir, data tersebut akan diperbarui (tidak duplikat) dan sinyal {coin.symbol} di-reset ke HOLD.
+      </p>
+    </form>
+  {/if}
 
   <!-- Filter Bar -->
   <div class="glass p-4 rounded-xl flex flex-wrap gap-4 items-center">
@@ -97,10 +223,10 @@
                   </div>
                 </td>
                 <td class="px-4 py-4">
-                  {#if h.action === 'BUY'}
-                    <span class="text-xs font-bold py-1 px-2.5 rounded bg-primary/10 text-primary border border-primary/20">BUY</span>
+                  {#if (h.action || '').toUpperCase().startsWith('BUY')}
+                    <span class="text-xs font-bold py-1 px-2.5 rounded bg-primary/10 text-primary border border-primary/20">{h.action}</span>
                   {:else}
-                    <span class="text-xs font-bold py-1 px-2.5 rounded bg-secondary-container/10 text-secondary border border-secondary/20">SELL</span>
+                    <span class="text-xs font-bold py-1 px-2.5 rounded bg-secondary-container/10 text-secondary border border-secondary/20">{h.action}</span>
                   {/if}
                 </td>
                 <td class="px-4 py-4">

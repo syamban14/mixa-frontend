@@ -353,6 +353,12 @@
         </div>
       </div>
     </div>
+    {#if coin?.is_maintenance}
+      <div class="mt-4 px-3 py-2 rounded-lg border border-amber-400/40 bg-amber-500/10 text-amber-300 text-xs font-bold flex items-center gap-2 relative z-10">
+        <span class="material-symbols-outlined text-[16px]">engineering</span>
+        <span>MAINTENANCE (INDODAX) — Eksekusi {coin.symbol} ditunda otomatis hingga normal.</span>
+      </div>
+    {/if}
     <div class="mt-6 flex justify-between items-center relative z-10">
       <div class="text-center px-4 py-2 bg-white/5 rounded-lg border {coin.signal === 'BUY' ? 'border-primary/50 shadow-[0_0_10px_rgba(78,222,163,0.3)]' : coin.signal === 'SELL' ? 'border-secondary/50 shadow-[0_0_10px_rgba(255,179,173,0.3)]' : 'border-white/5'} transition-all">
         <p class="text-[10px] text-on-surface-variant font-bold uppercase">Sinyal</p>

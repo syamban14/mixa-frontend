@@ -2,8 +2,18 @@
   let { coin } = $props();
 
   let history = $state([]);
+  let summary = $state(null);
   let loading = $state(true);
   let filterType = $state('All');
+
+  function formatSignedRp(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return 'Rp 0';
+    const absStr = Math.round(Math.abs(n)).toLocaleString('id-ID');
+    if (n > 0) return `+Rp ${absStr}`;
+    if (n < 0) return `-Rp ${absStr}`;
+    return 'Rp 0';
+  }
 
   let showManualForm = $state(false);
   let manualNominal = $state('');
@@ -21,17 +31,24 @@
   async function loadHistory(sym) {
     if (!sym) {
       history = [];
+      summary = null;
       loading = false;
       return;
     }
     loading = true;
     try {
       const symbolPath = sym.replace('/', '%2F');
-      const response = await fetch(`/api/history/${symbolPath}`);
-      if (response.ok) {
-        history = await response.json();
+      const [histRes, sumRes] = await Promise.all([
+        fetch(`/api/history/${symbolPath}`),
+        fetch(`/api/history-summary?symbol=${encodeURIComponent(sym)}`),
+      ]);
+      if (histRes.ok) {
+        history = await histRes.json();
       } else {
         history = [];
+      }
+      if (sumRes.ok) {
+        summary = await sumRes.json();
       }
     } catch (e) {
       console.error('Gagal memuat riwayat:', e);
@@ -159,6 +176,56 @@
     </form>
   {/if}
 
+  <!-- Ringkasan Profit Rupiah Harian & Total -->
+  {#if summary}
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div class="glass p-4 rounded-xl border border-white/10">
+        <p class="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">Profit Terealisasi Hari Ini</p>
+        <p class="text-xl font-mono font-black mt-1 {(summary.today_pnl_idr || 0) >= 0 ? 'text-primary' : 'text-secondary'}">
+          {formatSignedRp(summary.today_pnl_idr)}
+        </p>
+        <p class="text-[11px] text-on-surface-variant mt-1">
+          {summary.today_trades} jual ({summary.today_wins} win / {summary.today_losses} loss) • {coin.symbol}: {formatSignedRp(summary.coin_today_pnl_idr)}
+        </p>
+      </div>
+      <div class="glass p-4 rounded-xl border border-white/10">
+        <p class="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">Total Profit {coin.symbol}</p>
+        <p class="text-xl font-mono font-black mt-1 {(summary.coin_total_pnl_idr || 0) >= 0 ? 'text-primary' : 'text-secondary'}">
+          {formatSignedRp(summary.coin_total_pnl_idr)}
+        </p>
+        <p class="text-[11px] text-on-surface-variant mt-1">
+          {summary.coin_total_trades} transaksi jual selesai
+        </p>
+      </div>
+      <div class="glass p-4 rounded-xl border border-white/10">
+        <p class="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">Total Profit Portofolio</p>
+        <p class="text-xl font-mono font-black mt-1 {(summary.total_pnl_idr || 0) >= 0 ? 'text-primary' : 'text-secondary'}">
+          {formatSignedRp(summary.total_pnl_idr)}
+        </p>
+        <p class="text-[11px] text-on-surface-variant mt-1">
+          Win Rate {summary.win_rate_pct}% ({summary.total_wins}/{summary.total_trades} jual)
+        </p>
+      </div>
+    </div>
+
+    {#if summary.daily_breakdown && summary.daily_breakdown.length > 0}
+      <div class="glass p-3 rounded-xl border border-white/10">
+        <div class="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold mb-2">
+          Ringkasan Harian (7 Hari Aktif Terakhir)
+        </div>
+        <div class="flex flex-wrap gap-2">
+          {#each summary.daily_breakdown as d (d.date)}
+            <div class="px-3 py-1.5 rounded-lg border text-xs font-mono {d.pnl_idr >= 0 ? 'bg-primary/10 border-primary/25 text-primary' : 'bg-secondary/10 border-secondary/25 text-secondary'}">
+              <span class="opacity-80">{d.date}:</span>
+              <span class="font-bold ml-1">{formatSignedRp(d.pnl_idr)}</span>
+              <span class="opacity-70 ml-1">({d.trades}x)</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  {/if}
+
   <!-- Filter Bar -->
   <div class="glass p-4 rounded-xl flex flex-wrap gap-4 items-center">
     <div class="flex flex-col gap-1">
@@ -188,7 +255,7 @@
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider">Pair</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-right">Execution Price</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-right">Nominal</th>
-            <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-center">PnL</th>
+            <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-center">Untung / Rugi</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-center">Status</th>
           </tr>
         </thead>
@@ -237,20 +304,32 @@
                 </td>
                 <td class="px-4 py-4 text-right">
                   <div class="text-data-numeric">{h.nominal}</div>
+                  {#if h.value_idr != null && !String(h.nominal || '').toLowerCase().includes('rp')}
+                    <div class="text-[10px] font-mono text-on-surface-variant">≈ Rp {Math.round(h.value_idr).toLocaleString('id-ID')}</div>
+                  {/if}
                 </td>
                 <td class="px-4 py-4 text-center">
-                  {#if h.action === 'SELL' && h.pnl_pct != null}
-                    {#if h.pnl_pct >= 0}
-                      <span class="inline-flex items-center gap-1 py-1 px-2.5 rounded-full bg-primary/10 text-primary text-[11px] font-bold">
-                        <span class="material-symbols-outlined text-[14px]">trending_up</span>
-                        +{h.pnl_pct.toFixed(2)}%
-                      </span>
-                    {:else}
-                      <span class="inline-flex items-center gap-1 py-1 px-2.5 rounded-full bg-secondary/10 text-secondary text-[11px] font-bold">
-                        <span class="material-symbols-outlined text-[14px]">trending_down</span>
-                        {h.pnl_pct.toFixed(2)}%
-                      </span>
-                    {/if}
+                  {#if (h.action || '').toUpperCase().startsWith('SELL') && (h.pnl_pct != null || h.pnl_idr != null)}
+                    <div class="flex flex-col items-center gap-1">
+                      {#if h.pnl_idr != null}
+                        <span class="text-xs font-mono font-bold {h.pnl_idr >= 0 ? 'text-primary' : 'text-secondary'}">
+                          {formatSignedRp(h.pnl_idr)}
+                        </span>
+                      {/if}
+                      {#if h.pnl_pct != null}
+                        {#if h.pnl_pct >= 0}
+                          <span class="inline-flex items-center gap-1 py-0.5 px-2 rounded-full bg-primary/10 text-primary text-[10px] font-bold">
+                            <span class="material-symbols-outlined text-[12px]">trending_up</span>
+                            +{h.pnl_pct.toFixed(2)}%
+                          </span>
+                        {:else}
+                          <span class="inline-flex items-center gap-1 py-0.5 px-2 rounded-full bg-secondary/10 text-secondary text-[10px] font-bold">
+                            <span class="material-symbols-outlined text-[12px]">trending_down</span>
+                            {h.pnl_pct.toFixed(2)}%
+                          </span>
+                        {/if}
+                      {/if}
+                    </div>
                   {:else}
                     <span class="text-on-surface-variant text-xs">-</span>
                   {/if}

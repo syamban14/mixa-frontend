@@ -8,6 +8,8 @@
   let aiAutonomousEnabled = $state(true);
   let aiPortfolioManagerEnabled = $state(true);
   let dailyMaxLossPct = $state(3.0);
+  let dailyProfitTargetPct = $state(1.5);
+  let dailyProfitLockEnabled = $state(true);
   let aiMinConfidence = $state(60);
   let showAiApiKey = $state(false);
   let hasServerDefaultAiKey = $state(false);
@@ -117,6 +119,8 @@
         if (data.ai_autonomous_enabled !== undefined) aiAutonomousEnabled = Boolean(data.ai_autonomous_enabled);
         if (data.ai_portfolio_manager_enabled !== undefined) aiPortfolioManagerEnabled = Boolean(data.ai_portfolio_manager_enabled);
         if (data.daily_max_loss_pct !== undefined) dailyMaxLossPct = Number(data.daily_max_loss_pct);
+        if (data.daily_profit_target_pct !== undefined) dailyProfitTargetPct = Number(data.daily_profit_target_pct);
+        if (data.daily_profit_lock_enabled !== undefined) dailyProfitLockEnabled = Boolean(data.daily_profit_lock_enabled);
         if (data.ai_min_confidence !== undefined) aiMinConfidence = Number(data.ai_min_confidence);
         if (data.has_server_default_ai_key !== undefined) {
           hasServerDefaultAiKey = Boolean(data.has_server_default_ai_key);
@@ -148,6 +152,8 @@
           ai_autonomous_enabled: aiAutonomousEnabled,
           ai_portfolio_manager_enabled: aiPortfolioManagerEnabled,
           daily_max_loss_pct: dailyMaxLossPct,
+          daily_profit_target_pct: dailyProfitTargetPct,
+          daily_profit_lock_enabled: dailyProfitLockEnabled,
           ai_min_confidence: aiMinConfidence,
           initial_balance: initialBalance,
           telegram_token: telegramToken,
@@ -531,7 +537,39 @@
             </button>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="flex items-center justify-between gap-3 pt-2 border-t border-white/5">
+            <div>
+              <h4 class="text-sm font-bold text-on-surface">Daily Profit Lock (Kunci Profit Harian)</h4>
+              <p class="text-xs text-on-surface-variant mt-0.5">
+                Otomatis menahan entry BUY baru hingga 00:00 WIB dan memperketat Trailing Stop posisi terbuka begitu target profit harian tercapai.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Toggle Daily Profit Lock"
+              onclick={() => dailyProfitLockEnabled = !dailyProfitLockEnabled}
+              class="relative w-12 h-6 rounded-full transition-colors duration-300 shrink-0 {dailyProfitLockEnabled ? 'bg-[#4edea3]' : 'bg-background border border-white/20'}"
+            >
+              <span class="absolute top-0.5 left-0.5 bg-white w-5 h-5 rounded-full transition-transform duration-300 {dailyProfitLockEnabled ? 'translate-x-6' : 'translate-x-0'}"></span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label for="daily-profit-target" class="block text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">
+                Target Profit Harian (%)
+              </label>
+              <input
+                id="daily-profit-target"
+                type="number"
+                step="0.5"
+                min="0"
+                max="25"
+                bind:value={dailyProfitTargetPct}
+                class="w-full bg-background border border-white/10 rounded-lg px-4 py-3 text-on-surface focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors font-mono text-sm"
+              />
+              <p class="text-[11px] text-on-surface-variant mt-1">Jika profit terealisasi hari ini mencapai +{dailyProfitTargetPct}% (0 = nonaktif), Daily Profit Lock aktif hingga 00:00 WIB.</p>
+            </div>
             <div>
               <label for="daily-max-loss" class="block text-label-mono text-on-surface-variant uppercase tracking-wider mb-2">
                 Circuit Breaker Rugi Harian (%)

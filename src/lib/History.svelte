@@ -15,6 +15,13 @@
     return 'Rp 0';
   }
 
+  function formatPriceRp(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return '-';
+    if (n < 1000) return `Rp ${n.toLocaleString('id-ID', { maximumFractionDigits: 2 })}`;
+    return `Rp ${Math.round(n).toLocaleString('id-ID')}`;
+  }
+
   let showManualForm = $state(false);
   let manualNominal = $state('');
   let manualPrice = $state('');
@@ -113,7 +120,7 @@
   <div class="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
     <div>
       <h2 class="text-headline-md text-on-surface">Transaction History</h2>
-      <p class="text-on-surface-variant text-body-sm mt-1">Review all automated execution logs for {coin.symbol}.</p>
+      <p class="text-on-surface-variant text-body-sm mt-1">Untung/rugi setiap penjualan dihitung dari Harga Beli Aktual vs Harga Jual (bukan saldo global).</p>
     </div>
     <button
       type="button"
@@ -253,8 +260,8 @@
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider">Date / Time</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider">Type</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider">Pair</th>
-            <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-right">Execution Price</th>
-            <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-right">Nominal</th>
+            <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-right">Harga Eksekusi / Beli</th>
+            <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-right">Nilai Transaksi</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-center">Untung / Rugi</th>
             <th class="px-4 py-4 text-label-mono text-on-surface-variant uppercase tracking-wider text-center">Status</th>
           </tr>
@@ -300,12 +307,22 @@
                   <span class="text-data-numeric text-on-surface">{h.symbol}</span>
                 </td>
                 <td class="px-4 py-4 text-right">
-                  <span class="text-data-numeric text-on-surface">Rp {h.price?.toLocaleString('id-ID')}</span>
+                  {#if (h.action || '').toUpperCase().startsWith('SELL')}
+                    <div class="text-data-numeric text-on-surface">Jual: Rp {h.price?.toLocaleString('id-ID')}</div>
+                    {#if h.buy_price != null}
+                      <div class="text-[10px] font-mono text-on-surface-variant">Beli: {formatPriceRp(h.buy_price)}</div>
+                    {/if}
+                  {:else}
+                    <span class="text-data-numeric text-on-surface">Rp {h.price?.toLocaleString('id-ID')}</span>
+                  {/if}
                 </td>
                 <td class="px-4 py-4 text-right">
                   <div class="text-data-numeric">{h.nominal}</div>
                   {#if h.value_idr != null && !String(h.nominal || '').toLowerCase().includes('rp')}
                     <div class="text-[10px] font-mono text-on-surface-variant">≈ Rp {Math.round(h.value_idr).toLocaleString('id-ID')}</div>
+                  {/if}
+                  {#if (h.action || '').toUpperCase().startsWith('SELL') && h.cost_basis_idr != null}
+                    <div class="text-[10px] font-mono text-on-surface-variant">Modal Beli: Rp {Math.round(h.cost_basis_idr).toLocaleString('id-ID')}</div>
                   {/if}
                 </td>
                 <td class="px-4 py-4 text-center">
@@ -328,6 +345,9 @@
                             {h.pnl_pct.toFixed(2)}%
                           </span>
                         {/if}
+                      {/if}
+                      {#if h.pnl_source === 'matched_buy'}
+                        <span class="text-[9px] text-on-surface-variant uppercase tracking-wider">vs Beli Aktual</span>
                       {/if}
                     </div>
                   {:else}
